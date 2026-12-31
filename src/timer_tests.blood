@@ -277,3 +277,54 @@ test "tick and tock alternate per second during focus and chime plays on complet
         assert p3[3u64] == .FocusComplete
     }
 }
+
+test "status bar title reflects idle, running phases, and paused states" {
+    let p = Pomodoro.new()
+    assert bloody_butcher.status_bar.format_title(p) == "🍅"
+
+    let t0 = 1_000_000_000u64
+    p.start(t0)
+    assert bloody_butcher.status_bar.format_title(p) == "🍅 25:00"
+
+    let _ = p.pause(t0 + 30_000u64 * NS_PER_MS)
+    assert bloody_butcher.status_bar.format_title(p) == "🍅 ⏸ 24:30"
+
+    p.start_quick(.ShortBreak, 5u64, t0)
+    assert bloody_butcher.status_bar.format_title(p) == "🌿 05:00"
+
+    p.start_quick(.LongBreak, 15u64, t0)
+    assert bloody_butcher.status_bar.format_title(p) == "☀ 15:00"
+}
+
+test "status bar menu actions drive timer, window visibility, mute, and exit" {
+    provide { bloody_butcher.status_bar.StatusBarHost.Memory, bloody_butcher.sound.SoundHost.Memory } {
+        let s = bloody_butcher.view.AppState.new()
+        s.window_visible = false
+        let t = 5_000_000_000u64
+
+        bloody_butcher.view.sync_status_bar(mut s, t)
+        assert bloody_butcher.status_bar.MemoryStatusCtrl.current_title() == "🍅"
+
+        // Quick-start 25m focus from status bar menu
+        bloody_butcher.status_bar.MemoryStatusCtrl.push_action(.QuickFocus25)
+        bloody_butcher.view.sync_status_bar(mut s, t)
+        assert s.timer.running
+        assert bloody_butcher.status_bar.MemoryStatusCtrl.current_title() == "🍅 25:00"
+
+        // Open main window via status bar menu
+        bloody_butcher.status_bar.MemoryStatusCtrl.push_action(.ToggleWindow)
+        bloody_butcher.view.sync_status_bar(mut s, t)
+        assert s.window_visible
+
+        // Mute ticking via status bar menu
+        bloody_butcher.status_bar.MemoryStatusCtrl.push_action(.ToggleMute)
+        bloody_butcher.view.sync_status_bar(mut s, t)
+        assert !s.tick_sound_enabled
+        assert bloody_butcher.status_bar.MemoryStatusCtrl.is_muted()
+
+        // Exit via status bar menu
+        bloody_butcher.status_bar.MemoryStatusCtrl.push_action(.Exit)
+        bloody_butcher.view.sync_status_bar(mut s, t)
+        assert s.quit_requested
+    }
+}

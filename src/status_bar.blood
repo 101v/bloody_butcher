@@ -1,0 +1,176 @@
+namespace bloody_butcher.status_bar
+
+@derive(Copy, Eq)
+pub enum StatusAction {
+    ToggleWindow
+    ToggleStartPause
+    Reset
+    Skip
+    ToggleMute
+    QuickFocus25
+    QuickFocus15
+    QuickBreak5
+    QuickFocus1
+    Exit
+}
+
+pub fn decode_action(code: u32) -> Option<StatusAction> {
+    match code {
+        1u32 => .Some(.ToggleWindow)
+        2u32 => .Some(.ToggleStartPause)
+        3u32 => .Some(.Reset)
+        4u32 => .Some(.Skip)
+        5u32 => .Some(.ToggleMute)
+        6u32 => .Some(.QuickFocus25)
+        7u32 => .Some(.QuickFocus15)
+        8u32 => .Some(.QuickBreak5)
+        9u32 => .Some(.QuickFocus1)
+        10u32 => .Some(.Exit)
+        _ => .None
+    }
+}
+
+/// Formats the macOS status bar title for the current timer state.
+pub fn format_title(p: bloody_butcher.timer.Pomodoro) -> str {
+    if p.running {
+        let icon = match p.phase {
+            .Focus => "🍅"
+            .ShortBreak => "🌿"
+            .LongBreak => "☀"
+        }
+        "$icon ${p.formatted_time()}"
+    } else if !p.is_pristine() {
+        "🍅 ⏸ ${p.formatted_time()}"
+    } else {
+        "🍅"
+    }
+}
+
+pub extern service StatusBarSys {
+    fn open() -> u64 = "bb_status_open"
+    fn fd() -> i32 = "bb_status_fd"
+    fn set_title(utf8: [u8]) = "bb_status_set_title"
+    fn sync_menu(window_visible: u32, running: u32, pristine: u32, muted: u32) = "bb_status_sync_menu"
+    fn set_window_mode(visible: u32) = "bb_status_set_window_mode"
+    fn poll_action() -> u32 = "bb_status_poll_action"
+    fn close() = "bb_status_close"
+}
+
+pub service StatusBarHost {
+    fn init() -> bool
+    fn fd() -> i32
+    fn set_title(title: str)
+    fn sync_menu(window_visible: bool, running: bool, pristine: bool, muted: bool)
+    fn set_window_mode(visible: bool)
+    fn poll_action() -> Option<StatusAction>
+    fn shutdown()
+}
+
+pub layer StatusBarHost.Live: StatusBarHost needs { StatusBarSys } {
+    fn init() -> bool {
+        StatusBarSys.open() != 0u64
+    }
+
+    fn fd() -> i32 {
+        StatusBarSys.fd()
+    }
+
+    fn set_title(title: str) {
+        let bytes = std.bytes.of_str(title)
+        StatusBarSys.set_title(bytes)
+    }
+
+    fn sync_menu(window_visible: bool, running: bool, pristine: bool, muted: bool) {
+        StatusBarSys.sync_menu(
+            if window_visible { 1u32 } else { 0u32 },
+            if running { 1u32 } else { 0u32 },
+            if pristine { 1u32 } else { 0u32 },
+            if muted { 1u32 } else { 0u32 },
+        )
+    }
+
+    fn set_window_mode(visible: bool) {
+        StatusBarSys.set_window_mode(if visible { 1u32 } else { 0u32 })
+    }
+
+    fn poll_action() -> Option<StatusAction> {
+        decode_action(StatusBarSys.poll_action())
+    }
+
+    fn shutdown() {
+        StatusBarSys.close()
+    }
+}
+
+pub struct MemoryStatusState {
+    pub last_title: str = ""
+    pub window_visible: bool = false
+    pub running: bool = false
+    pub pristine: bool = true
+    pub muted: bool = false
+    pub pending: Vec<StatusAction> = []
+}
+
+pub service MemoryStatusCtrl {
+    fn push_action(action: StatusAction)
+    fn current_title() -> str
+    fn is_muted() -> bool
+}
+
+priv fn drop_status_state(move m: std.sync.Mutex<MemoryStatusState>) {
+    let _ = m.into_inner()
+}
+
+pub layer StatusBarHost.Memory: StatusBarHost, MemoryStatusCtrl {
+    let st: std.sync.Mutex<MemoryStatusState> = std.sync.Mutex.new(MemoryStatusState {})
+    defer drop_status_state(move st)
+
+    fn init() -> bool { true }
+
+    fn fd() -> i32 { -1i32 }
+
+    fn set_title(title: str) {
+        let owned = title.clone()
+        st.with { mut s => s.last_title = owned.clone() }
+    }
+
+    fn sync_menu(window_visible: bool, running: bool, pristine: bool, muted: bool) {
+        st.with { mut s =>
+            s.window_visible = window_visible
+            s.running = running
+            s.pristine = pristine
+            s.muted = muted
+        }
+    }
+
+    fn set_window_mode(visible: bool) {
+        st.with { mut s => s.window_visible = visible }
+    }
+
+    fn poll_action() -> Option<StatusAction> {
+        st.with { mut s =>
+            if s.pending.is_empty() {
+                Option.None
+            } else {
+                let first = s.pending[0u64]
+                let rest = s.pending.slice(1u64, s.pending.len())
+                s.pending = rest
+                .Some(first)
+            }
+        }
+    }
+
+    fn shutdown() {}
+
+    fn push_action(action: StatusAction) {
+        st.with { mut s => s.pending.push(action) }
+    }
+
+    fn current_title() -> str {
+        st.with { mut s => s.last_title.clone() }
+    }
+
+    fn is_muted() -> bool {
+        st.with { mut s => s.muted }
+    }
+}

@@ -5,13 +5,21 @@ fn shell(s: bloody_butcher.view.AppState, mut sh: ui.app.Shell<ui.app.Main, bloo
         kind: .Standard {
             initial_size: ui.Size.new(460.0, 720.0)
             min: .Some(ui.Size.new(380.0, 580.0))
+            close: .Ask
+            visible: s.window_visible
         }
         theme: if s.dark { .Dark } else { .Light }
         capacity: 512u64
     }
     sh.window_with(ui.app.MAIN, s.timer.window_title(), spec)
+    sh.on_close(.HideWindow)
+    sh.on_quit(.RequestQuit)
+
     if s.timer.running {
         sh.every("tick", std.time.millis(100i64), .Tick)
+    }
+    if s.status_fd >= 0i32 {
+        sh.fd(s.status_fd, .StatusBarEvent)
     }
 }
 
@@ -30,17 +38,39 @@ pub fn main() -> u8 {
         ui.desktop.Host.Live,
         bloody_butcher.sound.AudioSys,
         bloody_butcher.sound.SoundHost.Live,
+        bloody_butcher.status_bar.StatusBarSys,
+        bloody_butcher.status_bar.StatusBarHost.Live,
     } {
         let _ = bloody_butcher.sound.SoundHost.init()
         defer bloody_butcher.sound.SoundHost.shutdown()
 
+        let has_status_bar = bloody_butcher.status_bar.StatusBarHost.init()
+        defer bloody_butcher.status_bar.StatusBarHost.shutdown()
+
         let r = ui.app.Runner.open<ui.app.Main, bloody_butcher.view.Msg>()
         defer r.close()
+        r.set_quit_policy(.Explicit)
 
         let state = bloody_butcher.view.AppState.new()
+        if has_status_bar {
+            state.status_fd = bloody_butcher.status_bar.StatusBarHost.fd()
+            state.window_visible = false
+            state.window_mode_dirty = true
+            bloody_butcher.status_bar.StatusBarHost.set_window_mode(false)
+        }
+
         while r.next(mut state, shell, draw_window, bloody_butcher.view.update) {
+            let prev_vis = state.window_visible
+            bloody_butcher.view.sync_status_bar(mut state, std.perf.now_ns())
             bloody_butcher.view.flush_sound_effects(mut state)
             bloody_butcher.view.flush_desktop_effects(mut state)
+            if state.window_visible && !prev_vis {
+                r.invalidate(ui.app.MAIN)
+            }
+            if state.quit_requested {
+                r.request_quit()
+                break
+            }
         }
         // Clear dock badge cleanly on exit
         let _ = bloody_butcher.view.clear_dock_badge()

@@ -6,6 +6,7 @@ Named after the **Bloody Butcher** heirloom tomato — *an early-ripening heirlo
 
 ## Features
 
+- **macOS Top Status Bar App** (`NSStatusBar`): Launches directly into the macOS menu bar as `🍅` and displays the live monospaced countdown (`🍅 24:59`, `🌿 04:59`, `🍅 ⏸ 24:30`) while a timer is active. Includes quick-start presets (`25:00`, `15:00`, `05:00`, `01:00`), Start/Pause/Reset/Skip controls, ticking mute toggle, **Open/Hide Window**, and **Exit Bloody Butcher**.
 - **Custom GPU-Rendered Tomato Dial** (`ui.canvas`): 60 radial tick marks, sweeping crimson/sage/amber progress ring, breathing halo when active, and a botanical vine calyx emblem.
 - **Pomodoro Cycle Engine**: Focus, Short Break, and Long Break phases with automatic harvest-cycle progression, `+1 min` extend, and today's harvested tomato & focus-minute counters.
 - **Presets & Customization**: Built-in *Classic 25/5*, *Early 15/3*, and *Deep 50/10* presets plus per-phase duration steppers, cycle length control, and auto-start switches.

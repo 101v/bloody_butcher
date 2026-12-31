@@ -11,12 +11,17 @@ Package {
         Dep { name: "audio.sfx", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["bb_audio_*"]
+        symbols: ["bb_audio_*", "bb_status_*"]
         common: Link {
             c_sources: ["c/audio_out.c"]
         }
         macos: Link {
-            frameworks: ["AudioToolbox"]
+            c_sources: ["c/status_bar_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AudioToolbox", "AppKit", "Foundation"]
+        }
+        linux: Link {
+            c_sources: ["c/status_bar_stub.c"]
         }
     }
 }

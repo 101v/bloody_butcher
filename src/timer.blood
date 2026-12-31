@@ -271,6 +271,22 @@ pub fn Pomodoro.select_phase(mut p: Pomodoro, phase: Phase) {
     p.reset()
 }
 
+pub fn Pomodoro.start_quick(mut p: Pomodoro, phase: Phase, minutes: u64, now_ns: u64) {
+    let clamped = if minutes < MIN_MINUTES {
+        MIN_MINUTES
+    } else if minutes > MAX_FOCUS_MINUTES {
+        MAX_FOCUS_MINUTES
+    } else {
+        minutes
+    }
+    p.phase = phase
+    let dur = clamped * MS_PER_MIN
+    p.total_ms = dur
+    p.remaining_ms = dur
+    p.running = true
+    p.last_tick_ns = now_ns
+}
+
 pub fn Pomodoro.extend_one_minute(mut p: Pomodoro) {
     let cap = MAX_FOCUS_MINUTES * MS_PER_MIN
     let added = MS_PER_MIN

@@ -28,12 +28,25 @@ pub enum Msg {
     AdjustVolume { delta: i64 }
     TestChime
     DismissBanner
+    StatusBarEvent
+    HideWindow
+    RequestQuit
 }
 
 pub struct AppState {
     pub timer: bloody_butcher.timer.Pomodoro = bloody_butcher.timer.Pomodoro.new()
     pub dark: bool = true
     pub show_settings: bool = false
+    pub window_visible: bool = true
+    pub window_mode_dirty: bool = false
+    pub quit_requested: bool = false
+    pub status_fd: i32 = -1i32
+    pub last_status_title: str = ""
+    pub last_menu_visible: bool = false
+    pub last_menu_running: bool = false
+    pub last_menu_pristine: bool = true
+    pub last_menu_muted: bool = false
+    pub status_menu_dirty: bool = true
     pub notifications_enabled: bool = true
     pub dock_badge_enabled: bool = true
     pub tick_sound_enabled: bool = true
@@ -170,11 +183,110 @@ pub fn update_at(mut s: AppState, move msg: Msg, now_ns: u64) {
             s.banner_title = .None
             s.banner_body = .None
         }
+        .StatusBarEvent => ()
+        .HideWindow => {
+            s.window_visible = false
+            s.window_mode_dirty = true
+            s.status_menu_dirty = true
+        }
+        .RequestQuit => {
+            s.quit_requested = true
+        }
     }
 }
 
-pub fn update(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+pub fn apply_status_action(
+    mut s: AppState,
+    action: bloody_butcher.status_bar.StatusAction,
+    now_ns: u64,
+) {
+    match action {
+        .ToggleWindow => {
+            s.window_visible = !s.window_visible
+            s.window_mode_dirty = true
+            s.status_menu_dirty = true
+        }
+        .ToggleStartPause => update_at(mut s, .ToggleStartPause, now_ns)
+        .Reset => update_at(mut s, .Reset, now_ns)
+        .Skip => update_at(mut s, .Skip, now_ns)
+        .ToggleMute => update_at(mut s, .ToggleTickSound, now_ns)
+        .QuickFocus25 => start_quick_session(mut s, .Focus, 25u64, now_ns)
+        .QuickFocus15 => start_quick_session(mut s, .Focus, 15u64, now_ns)
+        .QuickBreak5 => start_quick_session(mut s, .ShortBreak, 5u64, now_ns)
+        .QuickFocus1 => start_quick_session(mut s, .Focus, 1u64, now_ns)
+        .Exit => {
+            s.quit_requested = true
+        }
+    }
+}
+
+priv fn start_quick_session(
+    mut s: AppState,
+    phase: bloody_butcher.timer.Phase,
+    minutes: u64,
+    now_ns: u64,
+) {
+    s.banner_title = .None
+    s.banner_body = .None
+    s.timer.start_quick(phase, minutes, now_ns)
+    s.last_second_shown = s.timer.remaining_secs_ceil()
+    s.tick_parity = false
+    queue_tick_beat(mut s)
+    s.badge_dirty = true
+    s.status_menu_dirty = true
+}
+
+/// Drains pending status bar menu clicks and pushes updated title/menu state.
+pub fn sync_status_bar(mut s: AppState, now_ns: u64) needs { bloody_butcher.status_bar.StatusBarHost } {
+    loop (steps: u64 = 0u64) {
+        if steps >= 32u64 {
+            break
+        }
+        let .Some(act) = bloody_butcher.status_bar.StatusBarHost.poll_action() else {
+            break
+        }
+        apply_status_action(mut s, act, now_ns)
+        continue(steps + 1u64)
+    }
+
+    if s.window_mode_dirty {
+        bloody_butcher.status_bar.StatusBarHost.set_window_mode(s.window_visible)
+        s.window_mode_dirty = false
+    }
+
+    let title = bloody_butcher.status_bar.format_title(s.timer)
+    if title != s.last_status_title {
+        bloody_butcher.status_bar.StatusBarHost.set_title(title)
+        s.last_status_title = title
+    }
+
+    let muted = !s.tick_sound_enabled
+    let pristine = s.timer.is_pristine()
+    if s.status_menu_dirty
+        || s.window_visible != s.last_menu_visible
+        || s.timer.running != s.last_menu_running
+        || pristine != s.last_menu_pristine
+        || muted != s.last_menu_muted
+    {
+        bloody_butcher.status_bar.StatusBarHost.sync_menu(
+            s.window_visible,
+            s.timer.running,
+            pristine,
+            muted,
+        )
+        s.last_menu_visible = s.window_visible
+        s.last_menu_running = s.timer.running
+        s.last_menu_pristine = pristine
+        s.last_menu_muted = muted
+        s.status_menu_dirty = false
+    }
+}
+
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     update_at(mut s, move msg, std.perf.now_ns())
+    if s.quit_requested {
+        cmds.quit()
+    }
 }
 
 priv fn should_tick_now(s: AppState) -> bool {
