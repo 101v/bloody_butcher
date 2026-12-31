@@ -24,12 +24,22 @@ fn draw_window(
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide {
+        ui.WindowHost,
+        ui.desktop.DesktopSys,
+        ui.desktop.Host.Live,
+        bloody_butcher.sound.AudioSys,
+        bloody_butcher.sound.SoundHost.Live,
+    } {
+        let _ = bloody_butcher.sound.SoundHost.init()
+        defer bloody_butcher.sound.SoundHost.shutdown()
+
         let r = ui.app.Runner.open<ui.app.Main, bloody_butcher.view.Msg>()
         defer r.close()
 
         let state = bloody_butcher.view.AppState.new()
         while r.next(mut state, shell, draw_window, bloody_butcher.view.update) {
+            bloody_butcher.view.flush_sound_effects(mut state)
             bloody_butcher.view.flush_desktop_effects(mut state)
         }
         // Clear dock badge cleanly on exit

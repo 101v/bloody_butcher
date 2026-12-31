@@ -202,3 +202,78 @@ test "desktop notifications and dock badges flush cleanly via Host.Memory" {
         assert ui.desktop.MemoryDesktopCtrl.current_badge() == .None
     }
 }
+
+test "sound synthesis produces finite non-empty stereo PCM buffers" {
+    let tick = bloody_butcher.sound.synth_tick()
+    let tock = bloody_butcher.sound.synth_tock()
+    let focus_chime = bloody_butcher.sound.synth_focus_complete()
+    let break_chime = bloody_butcher.sound.synth_break_complete()
+
+    assert tick.sample_rate == bloody_butcher.sound.SAMPLE_RATE
+    assert tick.frames() > 1000u64
+    assert tick.samples.len() == tick.frames() * 2u64
+    assert tick.all_finite()
+
+    assert tock.frames() > 1000u64
+    assert tock.samples.len() == tock.frames() * 2u64
+    assert tock.all_finite()
+
+    assert focus_chime.frames() > 40_000u64
+    assert focus_chime.all_finite()
+
+    assert break_chime.frames() > 30_000u64
+    assert break_chime.all_finite()
+}
+
+test "tick and tock alternate per second during focus and chime plays on completion" {
+    provide { bloody_butcher.sound.SoundHost.Memory } {
+        let s = bloody_butcher.view.AppState.new()
+        s.timer.config.focus_min = 1u64
+        s.timer.reset()
+
+        let t = 1_000_000_000u64
+        // Start plays initial Tick
+        bloody_butcher.view.update_at(mut s, .ToggleStartPause, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        let p0 = bloody_butcher.sound.MemorySoundCtrl.played()
+        assert p0.len() == 1u64
+        assert p0[0u64] == .Tick
+
+        // Sub-second tick (500ms) stays on same second -> no extra beat
+        t += 500u64 * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        assert bloody_butcher.sound.MemorySoundCtrl.played().len() == 1u64
+
+        // Crossing 1s -> Tock
+        t += 550u64 * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        let p1 = bloody_butcher.sound.MemorySoundCtrl.played()
+        assert p1.len() == 2u64
+        assert p1[1u64] == .Tock
+
+        // Crossing 2s -> Tick
+        t += 1_000u64 * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        let p2 = bloody_butcher.sound.MemorySoundCtrl.played()
+        assert p2.len() == 3u64
+        assert p2[2u64] == .Tick
+
+        // Mute ticking -> crossing 3s stays silent
+        bloody_butcher.view.update_at(mut s, .ToggleTickSound, t)
+        t += 1_000u64 * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        assert bloody_butcher.sound.MemorySoundCtrl.played().len() == 3u64
+
+        // Completing focus triggers FocusComplete chime even when ticking is muted
+        t += 60_000u64 * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t)
+        bloody_butcher.view.flush_sound_effects(mut s)
+        let p3 = bloody_butcher.sound.MemorySoundCtrl.played()
+        assert p3.len() == 4u64
+        assert p3[3u64] == .FocusComplete
+    }
+}

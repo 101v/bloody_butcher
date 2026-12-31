@@ -1,0 +1,123 @@
+namespace bloody_butcher.sound
+
+pub const SAMPLE_RATE: u32 = 48_000u32
+
+@derive(Copy, Eq)
+pub enum SoundKind {
+    Tick
+    Tock
+    FocusComplete
+    BreakComplete
+}
+
+pub fn SoundKind.slot(k: SoundKind) -> u32 {
+    match k {
+        .Tick => 0u32
+        .Tock => 1u32
+        .FocusComplete => 2u32
+        .BreakComplete => 3u32
+    }
+}
+
+/// Synthesizes a crisp heirloom mechanical kitchen-timer "tick" (even beats).
+pub fn synth_tick() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(110_000_000u64, SAMPLE_RATE)
+    tr.ticker_tick(2_000_000u64, 1.12, 0.58)
+    tr.strike(2_000_000u64, .Wood, 1120.0, 26.0, 0.36, -0.05, 0.24)
+    tr.to_buffer()
+}
+
+/// Synthesizes a slightly lower-pitched alternating "tock" (odd beats).
+pub fn synth_tock() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(110_000_000u64, SAMPLE_RATE)
+    tr.ticker_tick(2_000_000u64, 0.88, 0.48)
+    tr.strike(2_000_000u64, .Wood, 860.0, 30.0, 0.30, 0.05, 0.22)
+    tr.to_buffer()
+}
+
+/// Synthesizes a warm three-note heirloom harvest chime for Focus completion.
+pub fn synth_focus_complete() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(1_450_000_000u64, SAMPLE_RATE)
+    tr.chime(10_000_000u64, 587.33, 520.0, 0.24, -0.10, 0.40)
+    tr.chime(185_000_000u64, 880.0, 820.0, 0.26, 0.10, 0.46)
+    tr.chime(345_000_000u64, 1174.66, 980.0, 0.16, 0.0, 0.30)
+    tr.to_buffer()
+}
+
+/// Synthesizes a gentle rising double-chime for Break completion.
+pub fn synth_break_complete() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(1_150_000_000u64, SAMPLE_RATE)
+    tr.chime(10_000_000u64, 659.25, 420.0, 0.18, -0.08, 0.36)
+    tr.chime(175_000_000u64, 987.77, 740.0, 0.16, 0.08, 0.40)
+    tr.to_buffer()
+}
+
+pub extern service AudioSys {
+    fn open(sample_rate: u32) -> u64 = "bb_audio_open"
+    fn load(slot: u32, samples: [f32]) -> u64 = "bb_audio_load"
+    fn play(slot: u32, gain: f32) -> u64 = "bb_audio_play"
+    fn close() = "bb_audio_close"
+}
+
+pub service SoundHost {
+    fn init() -> bool
+    fn play(kind: SoundKind, volume: f32)
+    fn shutdown()
+}
+
+pub layer SoundHost.Live: SoundHost needs { AudioSys } {
+    fn init() -> bool {
+        let tick = synth_tick()
+        let tock = synth_tock()
+        let focus_done = synth_focus_complete()
+        let break_done = synth_break_complete()
+
+        let ok0 = AudioSys.load(SoundKind.Tick.slot(), tick.samples) != 0u64
+        let ok1 = AudioSys.load(SoundKind.Tock.slot(), tock.samples) != 0u64
+        let ok2 = AudioSys.load(SoundKind.FocusComplete.slot(), focus_done.samples) != 0u64
+        let ok3 = AudioSys.load(SoundKind.BreakComplete.slot(), break_done.samples) != 0u64
+        if !(ok0 && ok1 && ok2 && ok3) {
+            return false
+        }
+        AudioSys.open(SAMPLE_RATE) != 0u64
+    }
+
+    fn play(kind: SoundKind, volume: f32) {
+        let clamped = std.f32.clamp(volume, 0.0, 1.0)
+        let _ = AudioSys.play(kind.slot(), clamped)
+    }
+
+    fn shutdown() {
+        AudioSys.close()
+    }
+}
+
+pub service MemorySoundCtrl {
+    fn played() -> Vec<SoundKind>
+    fn reset()
+}
+
+priv fn drop_sound_log(move m: std.sync.Mutex<Vec<SoundKind>>) {
+    let _ = m.into_inner()
+}
+
+pub layer SoundHost.Memory: SoundHost, MemorySoundCtrl {
+    let log: std.sync.Mutex<Vec<SoundKind>> = std.sync.Mutex.new(Vec.new<SoundKind>())
+    defer drop_sound_log(move log)
+
+    fn init() -> bool { true }
+
+    fn play(kind: SoundKind, _volume: f32) {
+        log.with { mut xs => xs.push(kind) }
+    }
+
+    fn shutdown() {}
+
+    fn played() -> Vec<SoundKind> {
+        log.with { mut xs => xs.clone() }
+    }
+
+    fn reset() {
+        log.with { mut xs => xs.clear() }
+    }
+}

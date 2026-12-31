@@ -10,6 +10,7 @@ Named after the **Bloody Butcher** heirloom tomato — *an early-ripening heirlo
 - **Pomodoro Cycle Engine**: Focus, Short Break, and Long Break phases with automatic harvest-cycle progression, `+1 min` extend, and today's harvested tomato & focus-minute counters.
 - **Presets & Customization**: Built-in *Classic 25/5*, *Early 15/3*, and *Deep 50/10* presets plus per-phase duration steppers, cycle length control, and auto-start switches.
 - **Native Desktop Integration** (`pkg/ui.desktop`): Native notifications on phase completion, dynamic window title, and macOS Dock countdown badge.
+- **Mechanical Ticking & Harvest Chimes** (`pkg/audio.sfx` + CoreAudio): Synthesizes alternating heirloom kitchen-timer tick/tock wood-escapement beats every second and warm bell chimes on completion, with live volume control, break-ticking toggle, and one-click mute.
 - **Heirloom Dark & Light Themes**: Toggle between deep *Night Garden* dark mode and warm *Sunlit Greenhouse* light mode.
 
 ## Keyboard Shortcuts
@@ -19,6 +20,7 @@ Named after the **Bloody Butcher** heirloom tomato — *an early-ripening heirlo
 | `Space` | Start / Pause |
 | `R` | Reset current phase |
 | `S` | Skip to next phase |
+| `M` | Mute / unmute ticking sound |
 | `1` / `2` / `3` | Switch to Focus / Short Break / Long Break |
 | `T` | Toggle Dark / Light theme |
 | `,` | Toggle Settings |

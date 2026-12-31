@@ -22,6 +22,11 @@ pub enum Msg {
     ToggleAutoFocus
     ToggleNotifications
     ToggleDockBadge
+    ToggleTickSound
+    ToggleTickOnBreaks
+    ToggleChime
+    AdjustVolume { delta: i64 }
+    TestChime
     DismissBanner
 }
 
@@ -31,6 +36,13 @@ pub struct AppState {
     pub show_settings: bool = false
     pub notifications_enabled: bool = true
     pub dock_badge_enabled: bool = true
+    pub tick_sound_enabled: bool = true
+    pub tick_on_breaks: bool = false
+    pub chime_enabled: bool = true
+    pub volume_pct: u64 = 65u64
+    pub last_second_shown: u64 = 0u64
+    pub tick_parity: bool = false
+    pub pending_sounds: Vec<bloody_butcher.sound.SoundKind> = []
     pub banner_title: Option<str> = .None
     pub banner_body: Option<str> = .None
     pub pending_note: Option<PendingNote> = .None
@@ -45,30 +57,42 @@ pub fn AppState.new() -> AppState {
 pub fn update_at(mut s: AppState, move msg: Msg, now_ns: u64) {
     match move msg {
         .ToggleStartPause => {
+            let was_running = s.timer.running
             s.banner_title = .None
             s.banner_body = .None
             let done = s.timer.toggle(now_ns)
             handle_completion(mut s, move done)
+            if !was_running && s.timer.running {
+                s.last_second_shown = s.timer.remaining_secs_ceil()
+                queue_tick_beat(mut s)
+            }
             s.badge_dirty = true
         }
         .Reset => {
             s.timer.reset()
+            s.last_second_shown = s.timer.remaining_secs_ceil()
+            s.tick_parity = false
             s.banner_title = .None
             s.banner_body = .None
             s.badge_dirty = true
         }
         .Skip => {
             s.timer.skip(now_ns)
+            s.last_second_shown = s.timer.remaining_secs_ceil()
+            s.tick_parity = false
             s.banner_title = .None
             s.banner_body = .None
             s.badge_dirty = true
         }
         .ExtendMinute => {
             s.timer.extend_one_minute()
+            s.last_second_shown = s.timer.remaining_secs_ceil()
             s.badge_dirty = true
         }
         .SelectPhase { phase } => {
             s.timer.select_phase(phase)
+            s.last_second_shown = s.timer.remaining_secs_ceil()
+            s.tick_parity = false
             s.banner_title = .None
             s.banner_body = .None
             s.badge_dirty = true
@@ -76,7 +100,16 @@ pub fn update_at(mut s: AppState, move msg: Msg, now_ns: u64) {
         .Tick => {
             let prev_badge = s.timer.dock_badge()
             let done = s.timer.tick(now_ns)
-            handle_completion(mut s, move done)
+            if done is .Some(_) {
+                handle_completion(mut s, move done)
+                s.last_second_shown = s.timer.remaining_secs_ceil()
+            } else if s.timer.running {
+                let sec = s.timer.remaining_secs_ceil()
+                if sec != s.last_second_shown && sec > 0u64 {
+                    s.last_second_shown = sec
+                    queue_tick_beat(mut s)
+                }
+            }
             if s.timer.dock_badge() != prev_badge {
                 s.badge_dirty = true
             }
@@ -111,6 +144,28 @@ pub fn update_at(mut s: AppState, move msg: Msg, now_ns: u64) {
             s.dock_badge_enabled = !s.dock_badge_enabled
             s.badge_dirty = true
         }
+        .ToggleTickSound => {
+            s.tick_sound_enabled = !s.tick_sound_enabled
+        }
+        .ToggleTickOnBreaks => {
+            s.tick_on_breaks = !s.tick_on_breaks
+        }
+        .ToggleChime => {
+            s.chime_enabled = !s.chime_enabled
+        }
+        .AdjustVolume { delta } => {
+            let signed = s.volume_pct.to_i64() + delta
+            s.volume_pct = if signed < 0i64 {
+                0u64
+            } else if signed > 100i64 {
+                100u64
+            } else {
+                signed.to_u64()
+            }
+        }
+        .TestChime => {
+            s.pending_sounds.push(.FocusComplete)
+        }
         .DismissBanner => {
             s.banner_title = .None
             s.banner_body = .None
@@ -122,9 +177,33 @@ pub fn update(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     update_at(mut s, move msg, std.perf.now_ns())
 }
 
+priv fn should_tick_now(s: AppState) -> bool {
+    s.tick_sound_enabled && (s.timer.phase == .Focus || s.tick_on_breaks)
+}
+
+priv fn queue_tick_beat(mut s: AppState) {
+    if !should_tick_now(s) {
+        return
+    }
+    let kind = if s.tick_parity {
+        bloody_butcher.sound.SoundKind.Tock
+    } else {
+        bloody_butcher.sound.SoundKind.Tick
+    }
+    s.tick_parity = !s.tick_parity
+    s.pending_sounds.push(kind)
+}
+
 priv fn handle_completion(mut s: AppState, move done: Option<bloody_butcher.timer.Completion>) {
     let .Some(comp) = move done else {
         return
+    }
+    if s.chime_enabled {
+        let chime = match comp.finished {
+            .Focus => bloody_butcher.sound.SoundKind.FocusComplete
+            .ShortBreak | .LongBreak => bloody_butcher.sound.SoundKind.BreakComplete
+        }
+        s.pending_sounds.push(chime)
     }
     s.banner_title = .Some(comp.title.clone())
     s.banner_body = .Some(comp.body.clone())
@@ -166,6 +245,18 @@ priv fn try_set_dock_badge(label: Option<str>) -> bool needs { ui.desktop.Host }
     ok
 }
 
+/// Drains pending sounds through the provided SoundHost.
+pub fn flush_sound_effects(mut s: AppState) needs { bloody_butcher.sound.SoundHost } {
+    if s.pending_sounds.is_empty() {
+        return
+    }
+    let gain = s.volume_pct.to_f32() / 100.0
+    let queued = std.mem.take(mut s.pending_sounds)
+    for kind in queued {
+        bloody_butcher.sound.SoundHost.play(kind, gain)
+    }
+}
+
 /// Drains pending desktop notifications and synchronizes the Dock badge.
 pub fn flush_desktop_effects(mut s: AppState) needs { ui.desktop.Host } {
     let note_opt = std.mem.take(mut s.pending_note)
@@ -203,6 +294,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 51u32 }, mods, .SelectPhase { phase: .LongBreak })   // '3'
     v.key(.Char { ch: 44u32 }, mods, .ToggleSettings) // ','
     v.key(.Char { ch: 116u32 }, mods, .ToggleTheme)   // 't'
+    v.key(.Char { ch: 109u32 }, mods, .ToggleTickSound) // 'm'
 
     let root_style = v.style(ui.Style {
         bg: .Some(pal.canvas)
@@ -294,7 +386,10 @@ priv fn draw_header(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.Vi
             }
         }
 
-        v.row("header_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.row("header_actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let tick_lbl = if s.tick_sound_enabled { "Tick" } else { "Muted" }
+            let tick_st = if s.tick_sound_enabled { icon_btn_active } else { icon_btn_style }
+            v.button_styled("btn_tick", tick_lbl, tick_st, .ToggleTickSound)
             let theme_lbl = if s.dark { "Light" } else { "Dark" }
             v.button_styled("btn_theme", theme_lbl, icon_btn_style, .ToggleTheme)
             let settings_lbl = if s.show_settings { "Timer" } else { "Settings" }
@@ -753,6 +848,43 @@ priv fn draw_settings(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.
         )
     }
 
+    // Sound settings card
+    let test_btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        hover_bg: .Some(pal.accent.with_alpha(0.24))
+        pressed_bg: .Some(pal.accent.with_alpha(0.34))
+        border: .Some(pal.accent.with_alpha(0.5))
+        border_w: 1.0
+        radius: 9.0
+        color: .Some(pal.accent_bright)
+        pad: ui.Insets.xy(12.0, 7.0)
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+        text_align: .Some(.Center)
+    })
+
+    v.col("sound_card", ui.Box { w: .Fill, h: .Hug, style: card_style, gap: 12.0 }) { mut v =>
+        v.text("sound_title", "SOUND & TICKING", section_style)
+        if s.dark {
+            ui.kit.switch(mut v, "sw_tick", "Mechanical ticking sound", s.tick_sound_enabled, .ToggleTickSound, .Dark)
+            ui.kit.switch(mut v, "sw_tick_break", "Tick during breaks", s.tick_on_breaks, .ToggleTickOnBreaks, .Dark)
+            ui.kit.switch(mut v, "sw_chime", "Harvest completion chime", s.chime_enabled, .ToggleChime, .Dark)
+        } else {
+            ui.kit.switch(mut v, "sw_tick", "Mechanical ticking sound", s.tick_sound_enabled, .ToggleTickSound, .Light)
+            ui.kit.switch(mut v, "sw_tick_break", "Tick during breaks", s.tick_on_breaks, .ToggleTickOnBreaks, .Light)
+            ui.kit.switch(mut v, "sw_chime", "Harvest completion chime", s.chime_enabled, .ToggleChime, .Light)
+        }
+        draw_simple_stepper(
+            "sound_vol",
+            "Volume",
+            "${s.volume_pct}%",
+            .AdjustVolume { delta: -10i64 },
+            .AdjustVolume { delta: 10i64 },
+            pal,
+            mut v,
+        )
+        v.button_box("btn_test_chime", "Test Harvest Chime", .Fill, .Hug, test_btn_st, .TestChime)
+    }
+
     // Behavior & Desktop integration card
     v.col("prefs_card", ui.Box { w: .Fill, h: .Hug, style: card_style, gap: 12.0 }) { mut v =>
         v.text("prefs_title", "AUTOMATION & DESKTOP", section_style)
@@ -892,7 +1024,7 @@ priv fn draw_shortcut_footer(pal: bloody_butcher.theme.Palette, mut v: ui.View<M
     })
     v.text(
         "shortcuts_hint",
-        "Space Start/Pause  ·  R Reset  ·  S Skip  ·  1-3 Phase  ·  T Theme  ·  , Settings",
+        "Space Start/Pause  ·  R Reset  ·  S Skip  ·  M Mute  ·  1-3 Phase  ·  T Theme  ·  , Settings",
         hint_style,
     )
 }
