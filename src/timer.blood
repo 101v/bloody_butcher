@@ -1,0 +1,450 @@
+namespace bloody_butcher.timer
+
+pub const NS_PER_MS: u64 = 1_000_000u64
+pub const MS_PER_SEC: u64 = 1_000u64
+pub const SEC_PER_MIN: u64 = 60u64
+pub const MS_PER_MIN: u64 = 60_000u64
+pub const DEFAULT_FOCUS_MS: u64 = 1_500_000u64
+
+pub const MIN_MINUTES: u64 = 1u64
+pub const MAX_FOCUS_MINUTES: u64 = 90u64
+pub const MAX_BREAK_MINUTES: u64 = 60u64
+pub const MIN_CYCLES: u64 = 2u64
+pub const MAX_CYCLES: u64 = 8u64
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Focus
+    ShortBreak
+    LongBreak
+}
+
+@derive(Copy, Eq)
+pub enum Preset {
+    Classic
+    EarlyRipening
+    DeepHarvest
+}
+
+@derive(Copy, Eq)
+pub struct Config {
+    pub focus_min: u64 = 25u64
+    pub short_break_min: u64 = 5u64
+    pub long_break_min: u64 = 15u64
+    pub cycles_per_long: u64 = 4u64
+    pub auto_start_breaks: bool = false
+    pub auto_start_focus: bool = false
+}
+
+pub struct Completion {
+    pub finished: Phase
+    pub next: Phase
+    pub harvested_total: u64
+    pub cycle_completed: bool
+    pub title: str
+    pub body: str
+}
+
+pub struct Pomodoro {
+    pub config: Config = Config {}
+    pub phase: Phase = .Focus
+    pub running: bool = false
+    pub remaining_ms: u64 = DEFAULT_FOCUS_MS
+    pub total_ms: u64 = DEFAULT_FOCUS_MS
+    pub last_tick_ns: u64 = 0u64
+    pub completed_focus: u64 = 0u64
+    pub cycle_index: u64 = 0u64
+    pub total_focus_sec: u64 = 0u64
+}
+
+pub fn Phase.label(p: Phase) -> str {
+    match p {
+        .Focus => "Focus"
+        .ShortBreak => "Short Break"
+        .LongBreak => "Long Break"
+    }
+}
+
+pub fn Phase.short_label(p: Phase) -> str {
+    match p {
+        .Focus => "FOCUS"
+        .ShortBreak => "SHORT BREAK"
+        .LongBreak => "LONG BREAK"
+    }
+}
+
+pub fn Phase.tagline(p: Phase) -> str {
+    match p {
+        .Focus => "Deep blood-red focus"
+        .ShortBreak => "Step back from the vine"
+        .LongBreak => "Rest after the harvest"
+    }
+}
+
+pub fn Phase.index(p: Phase) -> u64 {
+    match p {
+        .Focus => 0u64
+        .ShortBreak => 1u64
+        .LongBreak => 2u64
+    }
+}
+
+pub fn Phase.from_index(ix: u64) -> Phase {
+    match ix {
+        0u64 => .Focus
+        1u64 => .ShortBreak
+        _ => .LongBreak
+    }
+}
+
+pub fn Preset.label(pr: Preset) -> str {
+    match pr {
+        .Classic => "Classic 25/5"
+        .EarlyRipening => "Early 15/3"
+        .DeepHarvest => "Deep 50/10"
+    }
+}
+
+pub fn Preset.config(pr: Preset, current: Config) -> Config {
+    match pr {
+        .Classic => Config {
+            focus_min: 25u64
+            short_break_min: 5u64
+            long_break_min: 15u64
+            cycles_per_long: 4u64
+            ..current
+        }
+        .EarlyRipening => Config {
+            focus_min: 15u64
+            short_break_min: 3u64
+            long_break_min: 10u64
+            cycles_per_long: 4u64
+            ..current
+        }
+        .DeepHarvest => Config {
+            focus_min: 50u64
+            short_break_min: 10u64
+            long_break_min: 25u64
+            cycles_per_long: 3u64
+            ..current
+        }
+    }
+}
+
+pub fn Config.duration_ms(c: Config, phase: Phase) -> u64 {
+    let mins = match phase {
+        .Focus => c.focus_min
+        .ShortBreak => c.short_break_min
+        .LongBreak => c.long_break_min
+    }
+    mins * MS_PER_MIN
+}
+
+pub fn Config.matches_preset(c: Config, pr: Preset) -> bool {
+    let target = pr.config(c)
+    c.focus_min == target.focus_min
+        && c.short_break_min == target.short_break_min
+        && c.long_break_min == target.long_break_min
+        && c.cycles_per_long == target.cycles_per_long
+}
+
+pub fn Pomodoro.new() -> Pomodoro {
+    Pomodoro.with_config(Config {})
+}
+
+pub fn Pomodoro.with_config(config: Config) -> Pomodoro {
+    let dur = config.duration_ms(.Focus)
+    Pomodoro {
+        config: config
+        phase: .Focus
+        running: false
+        remaining_ms: dur
+        total_ms: dur
+        last_tick_ns: 0u64
+        completed_focus: 0u64
+        cycle_index: 0u64
+        total_focus_sec: 0u64
+    }
+}
+
+pub fn Pomodoro.is_pristine(p: Pomodoro) -> bool {
+    !p.running && p.remaining_ms == p.total_ms
+}
+
+pub fn Pomodoro.progress(p: Pomodoro) -> f32 {
+    if p.total_ms == 0u64 {
+        return 1.0
+    }
+    let elapsed = if p.remaining_ms >= p.total_ms {
+        0u64
+    } else {
+        p.total_ms - p.remaining_ms
+    }
+    let raw = elapsed.to_f64() / p.total_ms.to_f64()
+    std.f32.clamp(raw.to_f32(), 0.0, 1.0)
+}
+
+pub fn Pomodoro.remaining_secs_ceil(p: Pomodoro) -> u64 {
+    if p.remaining_ms == 0u64 {
+        0u64
+    } else {
+        (p.remaining_ms + MS_PER_SEC - 1u64) / MS_PER_SEC
+    }
+}
+
+pub fn Pomodoro.formatted_time(p: Pomodoro) -> str {
+    format_mm_ss(p.remaining_secs_ceil())
+}
+
+pub fn Pomodoro.dock_badge(p: Pomodoro) -> Option<str> {
+    if p.running {
+        let secs = p.remaining_secs_ceil()
+        if secs >= SEC_PER_MIN {
+            let mins = (secs + SEC_PER_MIN - 1u64) / SEC_PER_MIN
+            .Some("${mins}m")
+        } else {
+            .Some("${secs}s")
+        }
+    } else if p.completed_focus > 0u64 {
+        .Some("${p.completed_focus}")
+    } else {
+        .None
+    }
+}
+
+pub fn Pomodoro.window_title(p: Pomodoro) -> str {
+    if p.running {
+        "${p.formatted_time()} · ${p.phase.label()} — Bloody Butcher"
+    } else if !p.is_pristine() {
+        "Paused ${p.formatted_time()} — Bloody Butcher"
+    } else {
+        "Bloody Butcher"
+    }
+}
+
+pub fn Pomodoro.status_label(p: Pomodoro) -> str {
+    if p.running {
+        "RUNNING"
+    } else if p.is_pristine() {
+        "READY"
+    } else {
+        "PAUSED"
+    }
+}
+
+pub fn Pomodoro.start(mut p: Pomodoro, now_ns: u64) {
+    if p.remaining_ms == 0u64 {
+        p.remaining_ms = p.total_ms
+    }
+    p.running = true
+    p.last_tick_ns = now_ns
+}
+
+pub fn Pomodoro.pause(mut p: Pomodoro, now_ns: u64) -> Option<Completion> {
+    let done = p.tick(now_ns)
+    if done is .Some(_) {
+        return done
+    }
+    p.running = false
+    .None
+}
+
+pub fn Pomodoro.toggle(mut p: Pomodoro, now_ns: u64) -> Option<Completion> {
+    if p.running {
+        p.pause(now_ns)
+    } else {
+        p.start(now_ns)
+        .None
+    }
+}
+
+pub fn Pomodoro.reset(mut p: Pomodoro) {
+    p.running = false
+    let dur = p.config.duration_ms(p.phase)
+    p.total_ms = dur
+    p.remaining_ms = dur
+    p.last_tick_ns = 0u64
+}
+
+pub fn Pomodoro.select_phase(mut p: Pomodoro, phase: Phase) {
+    p.phase = phase
+    p.reset()
+}
+
+pub fn Pomodoro.extend_one_minute(mut p: Pomodoro) {
+    let cap = MAX_FOCUS_MINUTES * MS_PER_MIN
+    let added = MS_PER_MIN
+    let next_rem = p.remaining_ms + added
+    p.remaining_ms = if next_rem > cap { cap } else { next_rem }
+    if p.remaining_ms > p.total_ms {
+        p.total_ms = p.remaining_ms
+    }
+}
+
+pub fn Pomodoro.skip(mut p: Pomodoro, now_ns: u64) {
+    let next = match p.phase {
+        .Focus => {
+            if p.cycle_index + 1u64 >= p.config.cycles_per_long {
+                Phase.LongBreak
+            } else {
+                Phase.ShortBreak
+            }
+        }
+        .ShortBreak => Phase.Focus
+        .LongBreak => {
+            p.cycle_index = 0u64
+            Phase.Focus
+        }
+    }
+    p.phase = next
+    p.running = false
+    let dur = p.config.duration_ms(next)
+    p.total_ms = dur
+    p.remaining_ms = dur
+    p.last_tick_ns = now_ns
+}
+
+pub fn Pomodoro.tick(mut p: Pomodoro, now_ns: u64) -> Option<Completion> {
+    if !p.running {
+        return .None
+    }
+    if now_ns <= p.last_tick_ns {
+        return .None
+    }
+    let delta_ms = (now_ns - p.last_tick_ns) / NS_PER_MS
+    if delta_ms == 0u64 {
+        return .None
+    }
+    p.last_tick_ns += delta_ms * NS_PER_MS
+
+    if delta_ms < p.remaining_ms {
+        p.remaining_ms -= delta_ms
+        return .None
+    }
+
+    p.complete_current(now_ns)
+}
+
+priv fn Pomodoro.complete_current(mut p: Pomodoro, now_ns: u64) -> Option<Completion> {
+    let finished = p.phase
+    let cycle_completed = false
+
+    let next = match finished {
+        .Focus => {
+            p.completed_focus += 1u64
+            p.total_focus_sec += p.total_ms / MS_PER_SEC
+            p.cycle_index += 1u64
+            if p.cycle_index >= p.config.cycles_per_long {
+                cycle_completed = true
+                Phase.LongBreak
+            } else {
+                Phase.ShortBreak
+            }
+        }
+        .ShortBreak => Phase.Focus
+        .LongBreak => {
+            p.cycle_index = 0u64
+            Phase.Focus
+        }
+    }
+
+    p.phase = next
+    let next_dur = p.config.duration_ms(next)
+    p.total_ms = next_dur
+    p.remaining_ms = next_dur
+
+    let auto = match next {
+        .Focus => p.config.auto_start_focus
+        .ShortBreak | .LongBreak => p.config.auto_start_breaks
+    }
+    p.running = auto
+    p.last_tick_ns = now_ns
+
+    let title = match finished {
+        .Focus => {
+            if cycle_completed {
+                "Full Harvest Complete!"
+            } else {
+                "Tomato #${p.completed_focus} Harvested"
+            }
+        }
+        .ShortBreak => "Short Break Over"
+        .LongBreak => "Long Break Complete"
+    }
+
+    let body = match next {
+        .Focus => "Ready for a fresh ${p.config.focus_min}m focus session."
+        .ShortBreak => "Take a ${p.config.short_break_min}m breather off the vine."
+        .LongBreak => "You harvested ${p.config.cycles_per_long} tomatoes — enjoy a ${p.config.long_break_min}m long break."
+    }
+
+    .Some(Completion {
+        finished: finished
+        next: next
+        harvested_total: p.completed_focus
+        cycle_completed: cycle_completed
+        title: title
+        body: body
+    })
+}
+
+pub fn Pomodoro.apply_preset(mut p: Pomodoro, preset: Preset) {
+    p.config = preset.config(p.config)
+    if p.is_pristine() {
+        p.reset()
+    }
+}
+
+pub fn Pomodoro.adjust_phase_minutes(mut p: Pomodoro, phase: Phase, delta: i64) {
+    match phase {
+        .Focus => {
+            p.config.focus_min = clamp_u64_delta(p.config.focus_min, delta, MIN_MINUTES, MAX_FOCUS_MINUTES)
+        }
+        .ShortBreak => {
+            p.config.short_break_min = clamp_u64_delta(p.config.short_break_min, delta, MIN_MINUTES, MAX_BREAK_MINUTES)
+        }
+        .LongBreak => {
+            p.config.long_break_min = clamp_u64_delta(p.config.long_break_min, delta, MIN_MINUTES, MAX_BREAK_MINUTES)
+        }
+    }
+    if p.phase == phase && p.is_pristine() {
+        p.reset()
+    }
+}
+
+pub fn Pomodoro.adjust_cycles(mut p: Pomodoro, delta: i64) {
+    p.config.cycles_per_long = clamp_u64_delta(p.config.cycles_per_long, delta, MIN_CYCLES, MAX_CYCLES)
+    if p.cycle_index >= p.config.cycles_per_long && p.phase != .LongBreak {
+        p.cycle_index = p.config.cycles_per_long - 1u64
+    }
+}
+
+pub fn format_mm_ss(total_secs: u64) -> str {
+    let mins = total_secs / SEC_PER_MIN
+    let secs = total_secs % SEC_PER_MIN
+    let m_str = if mins < 10u64 { "0$mins" } else { "$mins" }
+    let s_str = if secs < 10u64 { "0$secs" } else { "$secs" }
+    "$m_str:$s_str"
+}
+
+pub fn format_focus_total(total_secs: u64) -> str {
+    let mins = total_secs / SEC_PER_MIN
+    if mins >= 60u64 {
+        let hrs = mins / 60u64
+        let rem = mins % 60u64
+        "${hrs}h ${rem}m"
+    } else {
+        "${mins}m"
+    }
+}
+
+priv fn clamp_u64_delta(val: u64, delta: i64, lo: u64, hi: u64) -> u64 {
+    let signed = val.to_i64() + delta
+    if signed < lo.to_i64() {
+        lo
+    } else if signed > hi.to_i64() {
+        hi
+    } else {
+        signed.to_u64()
+    }
+}

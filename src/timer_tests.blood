@@ -1,0 +1,204 @@
+namespace bloody_butcher.timer
+
+test "default pomodoro starts pristine at 25:00 focus" {
+    let p = Pomodoro.new()
+    assert p.phase == .Focus
+    assert !p.running
+    assert p.is_pristine()
+    assert p.formatted_time() == "25:00"
+    assert p.status_label() == "READY"
+    assert p.window_title() == "Bloody Butcher"
+    assert p.progress() == 0.0
+    assert p.dock_badge() == .None
+}
+
+test "start, tick, pause, resume, and reset track exact elapsed time" {
+    let p = Pomodoro.new()
+    let t0 = 1_000_000_000u64
+
+    p.start(t0)
+    assert p.running
+    assert !p.is_pristine()
+    assert p.status_label() == "RUNNING"
+
+    // Advance 90.5 seconds
+    let t1 = t0 + 90_500u64 * NS_PER_MS
+    let done1 = p.tick(t1)
+    assert done1.is_none()
+    assert p.remaining_ms == 25u64 * MS_PER_MIN - 90_500u64
+    // Ceil of 1409.5s is 1410s = 23:30
+    assert p.formatted_time() == "23:30"
+    assert p.dock_badge() == .Some("24m")
+
+    // Pause after another 500ms -> exact 91s elapsed -> 23:29
+    let t2 = t1 + 500u64 * NS_PER_MS
+    let done2 = p.pause(t2)
+    assert done2.is_none()
+    assert !p.running
+    assert p.formatted_time() == "23:29"
+    assert p.status_label() == "PAUSED"
+
+    // Ticking while paused does nothing
+    let done3 = p.tick(t2 + 60_000u64 * NS_PER_MS)
+    assert done3.is_none()
+    assert p.formatted_time() == "23:29"
+
+    // Reset restores full 25:00
+    p.reset()
+    assert p.is_pristine()
+    assert p.formatted_time() == "25:00"
+}
+
+test "completing 4 focus sessions triggers short breaks then long break" {
+    let cfg = Config {
+        focus_min: 1u64
+        short_break_min: 1u64
+        long_break_min: 2u64
+        cycles_per_long: 4u64
+        auto_start_breaks: false
+        auto_start_focus: false
+    }
+    let p = Pomodoro.with_config(cfg)
+    let now = 10_000_000_000u64
+
+    // First 3 focus sessions -> ShortBreak
+    for round in 1u64..=3u64 {
+        assert p.phase == .Focus
+        p.start(now)
+        now += MS_PER_MIN * NS_PER_MS
+        let comp = p.tick(now)
+        assert comp is .Some(_)
+        let .Some(c) = comp else { return }
+        assert c.finished == .Focus
+        assert c.next == .ShortBreak
+        assert !c.cycle_completed
+        assert c.harvested_total == round
+        assert p.phase == .ShortBreak
+        assert !p.running
+
+        // Complete the short break -> back to Focus
+        p.start(now)
+        now += MS_PER_MIN * NS_PER_MS
+        let bcomp = p.tick(now)
+        assert bcomp is .Some(_)
+        let .Some(bc) = bcomp else { return }
+        assert bc.finished == .ShortBreak
+        assert bc.next == .Focus
+        assert p.phase == .Focus
+    }
+
+    // 4th focus session -> LongBreak + cycle_completed
+    p.start(now)
+    now += MS_PER_MIN * NS_PER_MS
+    let fourth = p.tick(now)
+    assert fourth is .Some(_)
+    let .Some(fc) = fourth else { return }
+    assert fc.finished == .Focus
+    assert fc.next == .LongBreak
+    assert fc.cycle_completed
+    assert fc.harvested_total == 4u64
+    assert p.phase == .LongBreak
+    assert p.completed_focus == 4u64
+    assert p.total_focus_sec == 240u64
+    assert p.formatted_time() == "02:00"
+
+    // Complete long break -> resets cycle_index to 0 and returns to Focus
+    p.start(now)
+    now += 2u64 * MS_PER_MIN * NS_PER_MS
+    let lcomp = p.tick(now)
+    assert lcomp is .Some(_)
+    assert p.phase == .Focus
+    assert p.cycle_index == 0u64
+}
+
+test "auto-start breaks and focus keep timer running across transitions" {
+    let cfg = Config {
+        focus_min: 1u64
+        short_break_min: 1u64
+        long_break_min: 1u64
+        cycles_per_long: 2u64
+        auto_start_breaks: true
+        auto_start_focus: true
+    }
+    let p = Pomodoro.with_config(cfg)
+    let now = 5_000_000_000u64
+    p.start(now)
+
+    now += MS_PER_MIN * NS_PER_MS
+    let d1 = p.tick(now)
+    assert d1.is_some()
+    assert p.phase == .ShortBreak
+    assert p.running
+
+    now += MS_PER_MIN * NS_PER_MS
+    let d2 = p.tick(now)
+    assert d2.is_some()
+    assert p.phase == .Focus
+    assert p.running
+}
+
+test "presets and duration clamping behave safely" {
+    let p = Pomodoro.new()
+    assert p.config.matches_preset(.Classic)
+
+    p.apply_preset(.EarlyRipening)
+    assert p.config.matches_preset(.EarlyRipening)
+    assert p.formatted_time() == "15:00"
+
+    p.apply_preset(.DeepHarvest)
+    assert p.config.matches_preset(.DeepHarvest)
+    assert p.formatted_time() == "50:00"
+    assert p.config.cycles_per_long == 3u64
+
+    // Clamping lower and upper bounds
+    p.adjust_phase_minutes(.Focus, -500i64)
+    assert p.config.focus_min == MIN_MINUTES
+    p.adjust_phase_minutes(.Focus, 500i64)
+    assert p.config.focus_min == MAX_FOCUS_MINUTES
+
+    p.adjust_cycles(-50i64)
+    assert p.config.cycles_per_long == MIN_CYCLES
+    p.adjust_cycles(50i64)
+    assert p.config.cycles_per_long == MAX_CYCLES
+}
+
+test "extend one minute and formatting helpers" {
+    let p = Pomodoro.new()
+    p.extend_one_minute()
+    assert p.formatted_time() == "26:00"
+    assert format_mm_ss(0u64) == "00:00"
+    assert format_mm_ss(59u64) == "00:59"
+    assert format_mm_ss(60u64) == "01:00"
+    assert format_focus_total(0u64) == "0m"
+    assert format_focus_total(1500u64) == "25m"
+    assert format_focus_total(4500u64) == "1h 15m"
+}
+
+test "desktop notifications and dock badges flush cleanly via Host.Memory" {
+    provide { ui.desktop.Host.Memory } {
+        let s = bloody_butcher.view.AppState.new()
+        s.timer.config.focus_min = 1u64
+        s.timer.reset()
+
+        let t0 = 1_000_000_000u64
+        bloody_butcher.view.update_at(mut s, .ToggleStartPause, t0)
+        bloody_butcher.view.flush_desktop_effects(mut s)
+        assert ui.desktop.MemoryDesktopCtrl.current_badge() == .Some("1m")
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 0u64
+
+        // Finish the 1m focus session
+        let t1 = t0 + MS_PER_MIN * NS_PER_MS
+        bloody_butcher.view.update_at(mut s, .Tick, t1)
+        bloody_butcher.view.flush_desktop_effects(mut s)
+
+        let notes = ui.desktop.MemoryDesktopCtrl.notifications()
+        assert notes.len() == 1u64
+        assert notes[0u64].title == "Tomato #1 Harvested"
+        assert ui.desktop.MemoryDesktopCtrl.current_badge() == .Some("1")
+
+        // Disable dock badge -> clears it
+        bloody_butcher.view.update_at(mut s, .ToggleDockBadge, t1)
+        bloody_butcher.view.flush_desktop_effects(mut s)
+        assert ui.desktop.MemoryDesktopCtrl.current_badge() == .None
+    }
+}

@@ -1,0 +1,898 @@
+namespace bloody_butcher.view
+
+pub struct PendingNote {
+    pub title: str
+    pub body: str
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    ToggleStartPause
+    Reset
+    Skip
+    ExtendMinute
+    SelectPhase { phase: bloody_butcher.timer.Phase }
+    Tick
+    ToggleSettings
+    ToggleTheme
+    ApplyPreset { preset: bloody_butcher.timer.Preset }
+    AdjustMinutes { phase: bloody_butcher.timer.Phase, delta: i64 }
+    AdjustCycles { delta: i64 }
+    ToggleAutoBreaks
+    ToggleAutoFocus
+    ToggleNotifications
+    ToggleDockBadge
+    DismissBanner
+}
+
+pub struct AppState {
+    pub timer: bloody_butcher.timer.Pomodoro = bloody_butcher.timer.Pomodoro.new()
+    pub dark: bool = true
+    pub show_settings: bool = false
+    pub notifications_enabled: bool = true
+    pub dock_badge_enabled: bool = true
+    pub banner_title: Option<str> = .None
+    pub banner_body: Option<str> = .None
+    pub pending_note: Option<PendingNote> = .None
+    pub last_badge: Option<str> = .None
+    pub badge_dirty: bool = true
+}
+
+pub fn AppState.new() -> AppState {
+    AppState {}
+}
+
+pub fn update_at(mut s: AppState, move msg: Msg, now_ns: u64) {
+    match move msg {
+        .ToggleStartPause => {
+            s.banner_title = .None
+            s.banner_body = .None
+            let done = s.timer.toggle(now_ns)
+            handle_completion(mut s, move done)
+            s.badge_dirty = true
+        }
+        .Reset => {
+            s.timer.reset()
+            s.banner_title = .None
+            s.banner_body = .None
+            s.badge_dirty = true
+        }
+        .Skip => {
+            s.timer.skip(now_ns)
+            s.banner_title = .None
+            s.banner_body = .None
+            s.badge_dirty = true
+        }
+        .ExtendMinute => {
+            s.timer.extend_one_minute()
+            s.badge_dirty = true
+        }
+        .SelectPhase { phase } => {
+            s.timer.select_phase(phase)
+            s.banner_title = .None
+            s.banner_body = .None
+            s.badge_dirty = true
+        }
+        .Tick => {
+            let prev_badge = s.timer.dock_badge()
+            let done = s.timer.tick(now_ns)
+            handle_completion(mut s, move done)
+            if s.timer.dock_badge() != prev_badge {
+                s.badge_dirty = true
+            }
+        }
+        .ToggleSettings => {
+            s.show_settings = !s.show_settings
+        }
+        .ToggleTheme => {
+            s.dark = !s.dark
+        }
+        .ApplyPreset { preset } => {
+            s.timer.apply_preset(preset)
+            s.badge_dirty = true
+        }
+        .AdjustMinutes { phase, delta } => {
+            s.timer.adjust_phase_minutes(phase, delta)
+            s.badge_dirty = true
+        }
+        .AdjustCycles { delta } => {
+            s.timer.adjust_cycles(delta)
+        }
+        .ToggleAutoBreaks => {
+            s.timer.config.auto_start_breaks = !s.timer.config.auto_start_breaks
+        }
+        .ToggleAutoFocus => {
+            s.timer.config.auto_start_focus = !s.timer.config.auto_start_focus
+        }
+        .ToggleNotifications => {
+            s.notifications_enabled = !s.notifications_enabled
+        }
+        .ToggleDockBadge => {
+            s.dock_badge_enabled = !s.dock_badge_enabled
+            s.badge_dirty = true
+        }
+        .DismissBanner => {
+            s.banner_title = .None
+            s.banner_body = .None
+        }
+    }
+}
+
+pub fn update(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    update_at(mut s, move msg, std.perf.now_ns())
+}
+
+priv fn handle_completion(mut s: AppState, move done: Option<bloody_butcher.timer.Completion>) {
+    let .Some(comp) = move done else {
+        return
+    }
+    s.banner_title = .Some(comp.title.clone())
+    s.banner_body = .Some(comp.body.clone())
+    if s.notifications_enabled {
+        s.pending_note = .Some(PendingNote {
+            title: comp.title
+            body: comp.body
+        })
+    }
+    s.badge_dirty = true
+}
+
+pub fn clear_dock_badge() -> bool needs { ui.desktop.Host } {
+    try_set_dock_badge(.None)
+}
+
+priv fn try_notify(move title: str, move body: str) -> bool needs { ui.desktop.Host } {
+    let ok = try {
+        ui.desktop.notify(ui.desktop.Notification {
+            title: title
+            body: body
+            subtitle: .Some("Bloody Butcher")
+            identifier: .Some("bloody_butcher.phase_complete")
+        })?
+        true
+    } catch {
+        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => false
+    }
+    ok
+}
+
+priv fn try_set_dock_badge(label: Option<str>) -> bool needs { ui.desktop.Host } {
+    let ok = try {
+        ui.desktop.set_dock_badge(label)?
+        true
+    } catch {
+        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => false
+    }
+    ok
+}
+
+/// Drains pending desktop notifications and synchronizes the Dock badge.
+pub fn flush_desktop_effects(mut s: AppState) needs { ui.desktop.Host } {
+    let note_opt = std.mem.take(mut s.pending_note)
+    if note_opt is .Some(note) {
+        if !try_notify(move note.title, move note.body) {
+            s.notifications_enabled = false
+        }
+    }
+
+    if s.badge_dirty {
+        let want: Option<str> = if s.dock_badge_enabled {
+            s.timer.dock_badge()
+        } else {
+            .None
+        }
+        if want != s.last_badge {
+            if try_set_dock_badge(want) {
+                s.last_badge = want
+            }
+        }
+        s.badge_dirty = false
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let pal = bloody_butcher.theme.palette(s.dark, s.timer.phase)
+    let mods = ui.Mods {}
+
+    // Global keyboard shortcuts
+    v.key(.Space, mods, .ToggleStartPause)
+    v.key(.Char { ch: 114u32 }, mods, .Reset)        // 'r'
+    v.key(.Char { ch: 115u32 }, mods, .Skip)         // 's'
+    v.key(.Char { ch: 49u32 }, mods, .SelectPhase { phase: .Focus })       // '1'
+    v.key(.Char { ch: 50u32 }, mods, .SelectPhase { phase: .ShortBreak })  // '2'
+    v.key(.Char { ch: 51u32 }, mods, .SelectPhase { phase: .LongBreak })   // '3'
+    v.key(.Char { ch: 44u32 }, mods, .ToggleSettings) // ','
+    v.key(.Char { ch: 116u32 }, mods, .ToggleTheme)   // 't'
+
+    let root_style = v.style(ui.Style {
+        bg: .Some(pal.canvas)
+    })
+
+    v.scroll(
+        "root_scroll",
+        ui.Box {
+            w: .Fill
+            h: .Fill
+            style: root_style
+            align: .Center
+        },
+    ) { mut v =>
+        v.col(
+            "shell",
+            ui.Box {
+                w: .Fill
+                max_w: 480.0
+                h: .Hug
+                gap: 16.0
+                align: .Center
+                pad: ui.Insets.xy(22.0, 20.0)
+            },
+        ) { mut v =>
+            draw_header(s, pal, mut v)
+            draw_banner(s, pal, mut v)
+            if s.show_settings {
+                draw_settings(s, pal, mut v)
+            } else {
+                draw_phase_bar(s, pal, mut v)
+                draw_dial_card(s, pal, mut v)
+                draw_controls(s, pal, mut v)
+                draw_harvest_card(s, pal, mut v)
+                draw_shortcut_footer(pal, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_header(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let title_style = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(16.0, ui.FACE_BOLD)
+    })
+    let sub_style = v.style(ui.Style {
+        color: .Some(pal.ink_dim)
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+    })
+    let icon_btn_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: .Some(pal.surface_hover)
+        pressed_bg: .Some(pal.surface_pressed)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 9.0
+        color: .Some(pal.ink_muted)
+        pad: ui.Insets.xy(11.0, 6.0)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    let icon_btn_active = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        hover_bg: .Some(pal.accent.with_alpha(0.24))
+        pressed_bg: .Some(pal.accent.with_alpha(0.32))
+        border: .Some(pal.accent.with_alpha(0.5))
+        border_w: 1.0
+        radius: 9.0
+        color: .Some(pal.accent_bright)
+        pad: ui.Insets.xy(11.0, 6.0)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+
+    v.row(
+        "header",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            justify: .SpaceBetween
+        },
+    ) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.canvas_static("brand_mark", ui.Size.new(26.0, 28.0)) { mut c =>
+                bloody_butcher.dial.paint_brand_tomato(mut c, pal)
+            }
+            v.col("brand_text", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                v.text("app_name", "Bloody Butcher", title_style)
+                v.text("app_sub", "Heirloom Pomodoro", sub_style)
+            }
+        }
+
+        v.row("header_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let theme_lbl = if s.dark { "Light" } else { "Dark" }
+            v.button_styled("btn_theme", theme_lbl, icon_btn_style, .ToggleTheme)
+            let settings_lbl = if s.show_settings { "Timer" } else { "Settings" }
+            let settings_st = if s.show_settings { icon_btn_active } else { icon_btn_style }
+            v.button_styled("btn_settings", settings_lbl, settings_st, .ToggleSettings)
+        }
+    }
+}
+
+priv fn draw_banner(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let .Some(title) = s.banner_title else {
+        return
+    }
+    let body = s.banner_body ?? ""
+
+    let card_style = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        border: .Some(pal.accent.with_alpha(0.45))
+        border_w: 1.0
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 10.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.accent_bright)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let dismiss_st = v.style(ui.Style {
+        bg: .Some(pal.surface.with_alpha(0.7))
+        hover_bg: .Some(pal.surface_hover)
+        radius: 7.0
+        color: .Some(pal.ink_muted)
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    })
+
+    v.row(
+        "banner",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            style: card_style
+            align: .Center
+            justify: .SpaceBetween
+            gap: 10.0
+        },
+    ) { mut v =>
+        v.col("banner_copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("banner_title", title, title_st)
+            v.text("banner_body", body, body_st)
+        }
+        v.button_styled("banner_close", "OK", dismiss_st, .DismissBanner)
+    }
+}
+
+priv fn draw_phase_bar(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let shell_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 12.0
+        pad: ui.Insets.all(4.0)
+    })
+    let active_style = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: .Some(pal.accent_bright)
+        pressed_bg: .Some(pal.accent_deep)
+        radius: 9.0
+        color: .Some(pal.on_accent)
+        pad: ui.Insets.xy(10.0, 8.0)
+        font: ui.Font.aligned(12.5, ui.FACE_SEMIBOLD, .Center)
+        text_align: .Some(.Center)
+    })
+    let idle_style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(pal.surface_hover)
+        pressed_bg: .Some(pal.surface_pressed)
+        radius: 9.0
+        color: .Some(pal.ink_muted)
+        pad: ui.Insets.xy(10.0, 8.0)
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+        text_align: .Some(.Center)
+    })
+
+    v.row(
+        "phase_bar",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            gap: 4.0
+            style: shell_style
+        },
+    ) { mut v =>
+        let f_st = if s.timer.phase == .Focus { active_style } else { idle_style }
+        let sb_st = if s.timer.phase == .ShortBreak { active_style } else { idle_style }
+        let lb_st = if s.timer.phase == .LongBreak { active_style } else { idle_style }
+
+        v.button_box("phase_focus", "Focus", .Fill, .Hug, f_st, .SelectPhase { phase: .Focus })
+        v.button_box("phase_short", "Short Break", .Fill, .Hug, sb_st, .SelectPhase { phase: .ShortBreak })
+        v.button_box("phase_long", "Long Break", .Fill, .Hug, lb_st, .SelectPhase { phase: .LongBreak })
+    }
+}
+
+priv fn draw_dial_card(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let card_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 22.0
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: if s.dark { 0.35 } else { 0.08 }
+        pad: ui.Insets.xy(16.0, 20.0)
+    })
+
+    let phase_pill_style = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        border: .Some(pal.accent.with_alpha(0.35))
+        border_w: 1.0
+        radius: 999.0
+        color: .Some(pal.accent_bright)
+        pad: ui.Insets.xy(11.0, 4.0)
+        font: ui.Font.aligned(10.5, ui.FACE_BOLD, .Center)
+    })
+
+    let time_style = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font {
+            face: ui.FACE_TABULAR_MONO
+            size_pt: 52.0
+            align: .Center
+            explicit_face: true
+            tabular_digits: true
+            letter_spacing: -1.0
+        }
+        text_align: .Some(.Center)
+    })
+
+    let status_style = v.style(ui.Style {
+        color: .Some(if s.timer.running { pal.accent_bright } else { pal.ink_muted })
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center)
+        text_align: .Some(.Center)
+    })
+
+    let tagline_style = v.style(ui.Style {
+        color: .Some(pal.ink_dim)
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+        text_align: .Some(.Center)
+    })
+
+    let prog = s.timer.progress()
+    let is_running = s.timer.running
+    let clock_text = s.timer.formatted_time()
+    let status_text = s.timer.status_label()
+    let pill_text = match s.timer.phase {
+        .Focus => "FOCUS · #${s.timer.completed_focus + 1u64}"
+        .ShortBreak => "SHORT BREAK"
+        .LongBreak => "LONG BREAK"
+    }
+
+    v.col(
+        "dial_card",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            style: card_style
+            align: .Center
+            gap: 6.0
+        },
+    ) { mut v =>
+        v.stack(
+            "dial_stack",
+            ui.Box {
+                w: .Fixed { pt: 292.0 }
+                h: .Fixed { pt: 292.0 }
+                align: .Center
+                justify: .Center
+            },
+        ) { mut v =>
+            if is_running {
+                v.canvas("dial_canvas_live", ui.Size.new(292.0, 292.0)) { mut c, _t =>
+                    bloody_butcher.dial.paint_dial(mut c, prog, true, pal)
+                }
+            } else {
+                v.canvas_static("dial_canvas_still", ui.Size.new(292.0, 292.0)) { mut c =>
+                    bloody_butcher.dial.paint_dial(mut c, prog, false, pal)
+                }
+            }
+
+            // Center countdown overlay
+            v.col(
+                "dial_overlay",
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                    gap: 8.0
+                    pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 }
+                },
+            ) { mut v =>
+                v.text("phase_pill", pill_text, phase_pill_style)
+                v.text("clock_readout", clock_text, time_style)
+                v.text("clock_status", status_text, status_style)
+            }
+        }
+
+        v.text("phase_tagline", s.timer.phase.tagline(), tagline_style)
+    }
+}
+
+priv fn draw_controls(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let primary_style = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: .Some(pal.accent_bright)
+        pressed_bg: .Some(pal.accent_deep)
+        radius: 14.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: if s.dark { 0.4 } else { 0.22 }
+        color: .Some(pal.on_accent)
+        pad: ui.Insets.xy(24.0, 14.0)
+        font: ui.Font.aligned(15.0, ui.FACE_BOLD, .Center)
+        text_align: .Some(.Center)
+    })
+
+    let secondary_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: .Some(pal.surface_hover)
+        pressed_bg: .Some(pal.surface_pressed)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 14.0
+        color: .Some(pal.ink)
+        pad: ui.Insets.xy(14.0, 14.0)
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        text_align: .Some(.Center)
+    })
+
+    let primary_label = if s.timer.running {
+        "Pause"
+    } else if s.timer.is_pristine() {
+        "Start ${s.timer.phase.label()}"
+    } else {
+        "Resume"
+    }
+
+    v.col("controls", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.button_box("btn_primary", primary_label, .Fill, .Hug, primary_style, .ToggleStartPause)
+
+        v.row("secondary_controls", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.button_box("btn_reset", "Reset", .Fill, .Hug, secondary_style, .Reset)
+            v.button_box("btn_plus1", "+1 min", .Fill, .Hug, secondary_style, .ExtendMinute)
+            v.button_box("btn_skip", "Skip", .Fill, .Hug, secondary_style, .Skip)
+        }
+    }
+}
+
+priv fn draw_harvest_card(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let card_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 16.0
+        pad: ui.Insets.xy(16.0, 14.0)
+    })
+    let heading_style = v.style(ui.Style {
+        color: .Some(pal.ink_muted)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+    let stat_val_style = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(18.0, ui.FACE_BOLD)
+    })
+    let stat_lbl_style = v.style(ui.Style {
+        color: .Some(pal.ink_dim)
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+    })
+
+    let pip_done = v.style(ui.Style {
+        bg: .Some(pal.crimson)
+        border: .Some(pal.accent_bright.with_alpha(0.5))
+        border_w: 1.0
+        radius: 999.0
+    })
+    let pip_active = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        border: .Some(pal.accent)
+        border_w: 1.5
+        radius: 999.0
+    })
+    let pip_empty = v.style(ui.Style {
+        bg: .Some(pal.surface_alt)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 999.0
+    })
+
+    let total_cycles = s.timer.config.cycles_per_long
+    let filled = s.timer.cycle_index
+
+    v.col(
+        "harvest_card",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            style: card_style
+            gap: 12.0
+        },
+    ) { mut v =>
+        v.row(
+            "harvest_top",
+            ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                justify: .SpaceBetween
+            },
+        ) { mut v =>
+            v.text("harvest_heading", "HARVEST CYCLE", heading_style)
+
+            v.row("cycle_pips", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                for i in 0u64..total_cycles {
+                    let st = if i < filled {
+                        pip_done
+                    } else if i == filled && s.timer.phase == .Focus {
+                        pip_active
+                    } else {
+                        pip_empty
+                    }
+                    v.rect("pip_$i", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: st })
+                }
+            }
+        }
+
+        v.row(
+            "harvest_stats",
+            ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 12.0
+                justify: .SpaceBetween
+            },
+        ) { mut v =>
+            v.col("stat_harvested", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("val_harvested", "${s.timer.completed_focus}", stat_val_style)
+                v.text("lbl_harvested", "Tomatoes harvested", stat_lbl_style)
+            }
+            v.col("stat_focus", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let focus_str = bloody_butcher.timer.format_focus_total(s.timer.total_focus_sec)
+                v.text("val_focus", focus_str, stat_val_style)
+                v.text("lbl_focus", "Focused today", stat_lbl_style)
+            }
+            v.col("stat_cycle", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("val_cycle", "$filled / $total_cycles", stat_val_style)
+                v.text("lbl_cycle", "Until long break", stat_lbl_style)
+            }
+        }
+    }
+}
+
+priv fn draw_settings(s: AppState, pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let card_style = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 16.0
+        pad: ui.Insets.all(16.0)
+    })
+    let section_style = v.style(ui.Style {
+        color: .Some(pal.ink_muted)
+        font: ui.Font.sized(11.5, ui.FACE_BOLD)
+    })
+    let preset_active = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: .Some(pal.accent_bright)
+        radius: 10.0
+        color: .Some(pal.on_accent)
+        pad: ui.Insets.xy(10.0, 9.0)
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+        text_align: .Some(.Center)
+    })
+    let preset_idle = v.style(ui.Style {
+        bg: .Some(pal.surface_alt)
+        hover_bg: .Some(pal.surface_hover)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 10.0
+        color: .Some(pal.ink)
+        pad: ui.Insets.xy(10.0, 9.0)
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        text_align: .Some(.Center)
+    })
+
+    // Presets card
+    v.col("presets_card", ui.Box { w: .Fill, h: .Hug, style: card_style, gap: 10.0 }) { mut v =>
+        v.text("presets_title", "HARVEST PRESETS", section_style)
+        v.row("preset_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let c_st = if s.timer.config.matches_preset(.Classic) { preset_active } else { preset_idle }
+            let e_st = if s.timer.config.matches_preset(.EarlyRipening) { preset_active } else { preset_idle }
+            let d_st = if s.timer.config.matches_preset(.DeepHarvest) { preset_active } else { preset_idle }
+
+            v.button_box("pre_classic", "Classic 25/5", .Fill, .Hug, c_st, .ApplyPreset { preset: .Classic })
+            v.button_box("pre_early", "Early 15/3", .Fill, .Hug, e_st, .ApplyPreset { preset: .EarlyRipening })
+            v.button_box("pre_deep", "Deep 50/10", .Fill, .Hug, d_st, .ApplyPreset { preset: .DeepHarvest })
+        }
+    }
+
+    // Durations card
+    v.col("durations_card", ui.Box { w: .Fill, h: .Hug, style: card_style, gap: 10.0 }) { mut v =>
+        v.text("dur_title", "DURATIONS & CYCLE", section_style)
+        draw_stepper(
+            "focus_min",
+            "Focus length",
+            "${s.timer.config.focus_min} min",
+            .AdjustMinutes { phase: .Focus, delta: -5i64 },
+            .AdjustMinutes { phase: .Focus, delta: -1i64 },
+            .AdjustMinutes { phase: .Focus, delta: 1i64 },
+            .AdjustMinutes { phase: .Focus, delta: 5i64 },
+            pal,
+            mut v,
+        )
+        draw_stepper(
+            "short_min",
+            "Short break",
+            "${s.timer.config.short_break_min} min",
+            .AdjustMinutes { phase: .ShortBreak, delta: -5i64 },
+            .AdjustMinutes { phase: .ShortBreak, delta: -1i64 },
+            .AdjustMinutes { phase: .ShortBreak, delta: 1i64 },
+            .AdjustMinutes { phase: .ShortBreak, delta: 5i64 },
+            pal,
+            mut v,
+        )
+        draw_stepper(
+            "long_min",
+            "Long break",
+            "${s.timer.config.long_break_min} min",
+            .AdjustMinutes { phase: .LongBreak, delta: -5i64 },
+            .AdjustMinutes { phase: .LongBreak, delta: -1i64 },
+            .AdjustMinutes { phase: .LongBreak, delta: 1i64 },
+            .AdjustMinutes { phase: .LongBreak, delta: 5i64 },
+            pal,
+            mut v,
+        )
+        draw_simple_stepper(
+            "cycles_count",
+            "Tomatoes per harvest",
+            "${s.timer.config.cycles_per_long}",
+            .AdjustCycles { delta: -1i64 },
+            .AdjustCycles { delta: 1i64 },
+            pal,
+            mut v,
+        )
+    }
+
+    // Behavior & Desktop integration card
+    v.col("prefs_card", ui.Box { w: .Fill, h: .Hug, style: card_style, gap: 12.0 }) { mut v =>
+        v.text("prefs_title", "AUTOMATION & DESKTOP", section_style)
+        if s.dark {
+            ui.kit.switch(mut v, "sw_auto_break", "Auto-start breaks", s.timer.config.auto_start_breaks, .ToggleAutoBreaks, .Dark)
+            ui.kit.switch(mut v, "sw_auto_focus", "Auto-start focus after break", s.timer.config.auto_start_focus, .ToggleAutoFocus, .Dark)
+            ui.kit.switch(mut v, "sw_notify", "Desktop notifications", s.notifications_enabled, .ToggleNotifications, .Dark)
+            ui.kit.switch(mut v, "sw_badge", "Dock countdown badge", s.dock_badge_enabled, .ToggleDockBadge, .Dark)
+        } else {
+            ui.kit.switch(mut v, "sw_auto_break", "Auto-start breaks", s.timer.config.auto_start_breaks, .ToggleAutoBreaks, .Light)
+            ui.kit.switch(mut v, "sw_auto_focus", "Auto-start focus after break", s.timer.config.auto_start_focus, .ToggleAutoFocus, .Light)
+            ui.kit.switch(mut v, "sw_notify", "Desktop notifications", s.notifications_enabled, .ToggleNotifications, .Light)
+            ui.kit.switch(mut v, "sw_badge", "Dock countdown badge", s.dock_badge_enabled, .ToggleDockBadge, .Light)
+        }
+    }
+}
+
+priv fn draw_stepper(
+    key: str,
+    label: str,
+    value: str,
+    move dec5: Msg,
+    move dec1: Msg,
+    move inc1: Msg,
+    move inc5: Msg,
+    pal: bloody_butcher.theme.Palette,
+    mut v: ui.View<Msg>,
+) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.accent_bright)
+        font: ui.Font {
+            face: ui.FACE_TABULAR_MONO
+            size_pt: 13.0
+            align: .Center
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_align: .Some(.Center)
+    })
+    let step_st = v.style(ui.Style {
+        bg: .Some(pal.surface_alt)
+        hover_bg: .Some(pal.surface_hover)
+        pressed_bg: .Some(pal.surface_pressed)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 8.0
+        color: .Some(pal.ink)
+        pad: ui.Insets.xy(8.0, 5.0)
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    })
+
+    v.row(
+        "step_$key",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            justify: .SpaceBetween
+            gap: 8.0
+        },
+    ) { mut v =>
+        v.text("lbl_$key", label, lbl_st)
+        v.row("ctl_$key", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.button_styled("m5_$key", "-5", step_st, move dec5)
+            v.button_styled("m1_$key", "-", step_st, move dec1)
+            v.text_box("val_$key", value, .Fixed { pt: 58.0 }, .Hug, val_st)
+            v.button_styled("p1_$key", "+", step_st, move inc1)
+            v.button_styled("p5_$key", "+5", step_st, move inc5)
+        }
+    }
+}
+
+priv fn draw_simple_stepper(
+    key: str,
+    label: str,
+    value: str,
+    move dec: Msg,
+    move inc: Msg,
+    pal: bloody_butcher.theme.Palette,
+    mut v: ui.View<Msg>,
+) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.accent_bright)
+        font: ui.Font {
+            face: ui.FACE_TABULAR_MONO
+            size_pt: 13.0
+            align: .Center
+            explicit_face: true
+            tabular_digits: true
+        }
+        text_align: .Some(.Center)
+    })
+    let step_st = v.style(ui.Style {
+        bg: .Some(pal.surface_alt)
+        hover_bg: .Some(pal.surface_hover)
+        pressed_bg: .Some(pal.surface_pressed)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 8.0
+        color: .Some(pal.ink)
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    })
+
+    v.row(
+        "step_$key",
+        ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            justify: .SpaceBetween
+            gap: 8.0
+        },
+    ) { mut v =>
+        v.text("lbl_$key", label, lbl_st)
+        v.row("ctl_$key", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.button_styled("m1_$key", "-", step_st, move dec)
+            v.text_box("val_$key", value, .Fixed { pt: 40.0 }, .Hug, val_st)
+            v.button_styled("p1_$key", "+", step_st, move inc)
+        }
+    }
+}
+
+priv fn draw_shortcut_footer(pal: bloody_butcher.theme.Palette, mut v: ui.View<Msg>) {
+    let hint_style = v.style(ui.Style {
+        color: .Some(pal.ink_dim)
+        font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center)
+        text_align: .Some(.Center)
+    })
+    v.text(
+        "shortcuts_hint",
+        "Space Start/Pause  ·  R Reset  ·  S Skip  ·  1-3 Phase  ·  T Theme  ·  , Settings",
+        hint_style,
+    )
+}

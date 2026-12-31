@@ -1,0 +1,9 @@
+.direnv/
+.blood/
+/bloody_butcher
+result
+result-*
+*.o
+*.dylib
+*.so
+.DS_Store

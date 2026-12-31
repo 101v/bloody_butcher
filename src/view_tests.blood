@@ -1,0 +1,76 @@
+namespace bloody_butcher.view
+
+test "headless UI renders timer and settings in dark and light themes" {
+    let s = AppState.new()
+
+    // Render initial dark timer view
+    let v = ui.View.new<Msg>(256u64, 460.0, 720.0)
+    v.begin()
+    draw(s, mut v)
+    assert v.node_count() > 20u64
+
+    // Start timer and advance halfway -> live canvas branch
+    let t0 = 1_000_000_000u64
+    update_at(mut s, .ToggleStartPause, t0)
+    update_at(mut s, .Tick, t0 + 750_000u64 * bloody_butcher.timer.NS_PER_MS)
+    v.begin()
+    draw(s, mut v)
+    assert v.node_count() > 20u64
+
+    // Open settings in dark mode
+    update_at(mut s, .ToggleSettings, t0)
+    v.begin()
+    draw(s, mut v)
+    assert v.node_count() > 20u64
+
+    // Switch to light mode in settings and back to timer
+    update_at(mut s, .ToggleTheme, t0)
+    assert !s.dark
+    v.begin()
+    draw(s, mut v)
+    assert v.node_count() > 20u64
+
+    update_at(mut s, .ToggleSettings, t0)
+    v.begin()
+    draw(s, mut v)
+    assert v.node_count() > 20u64
+}
+
+test "view state handles banner dismiss, phase select, and skip" {
+    let s = AppState.new()
+    s.timer.config.focus_min = 1u64
+    s.timer.reset()
+
+    let t0 = 2_000_000_000u64
+    update_at(mut s, .ToggleStartPause, t0)
+    update_at(mut s, .Tick, t0 + bloody_butcher.timer.MS_PER_MIN * bloody_butcher.timer.NS_PER_MS)
+    assert s.banner_title.is_some()
+    assert s.timer.phase == .ShortBreak
+
+    update_at(mut s, .DismissBanner, t0)
+    assert s.banner_title.is_none()
+
+    update_at(mut s, .SelectPhase { phase: .LongBreak }, t0)
+    assert s.timer.phase == .LongBreak
+
+    update_at(mut s, .Skip, t0)
+    assert s.timer.phase == .Focus
+}
+
+test "canvas dial and brand emblem stay within stroke and triangle budgets" {
+    let pal_dark = bloody_butcher.theme.palette(true, .Focus)
+    let c = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w: 292.0, h: 292.0 }, 0u64)
+    c.begin()
+    bloody_butcher.dial.paint_dial(mut c, 0.65, true, pal_dark)
+    assert c.len() > 60u64
+    assert c.tri_len() == 4u64
+    assert c.dropped() == 0u64
+
+    let pal_light = bloody_butcher.theme.palette(false, .LongBreak)
+    let b = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w: 26.0, h: 28.0 }, 0u64)
+    b.begin()
+    bloody_butcher.dial.paint_brand_tomato(mut b, pal_light)
+    assert b.len() >= 4u64
+    assert b.tri_len() == 2u64
+    assert b.dropped() == 0u64
+}

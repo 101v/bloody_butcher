@@ -1,0 +1,136 @@
+namespace bloody_butcher.theme
+
+/// Heirloom "Bloody Butcher" botanical palette.
+/// Inspired by the deep blood-red interior juice, crisp vine calyx,
+/// and warm late-summer harvest tones of the heirloom tomato.
+pub struct Palette {
+    pub dark: bool
+    pub canvas: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub surface_hover: ui.Color
+    pub surface_pressed: ui.Color
+    pub border: ui.Color
+    pub border_strong: ui.Color
+    pub ink: ui.Color
+    pub ink_muted: ui.Color
+    pub ink_dim: ui.Color
+    pub accent: ui.Color
+    pub accent_bright: ui.Color
+    pub accent_deep: ui.Color
+    pub accent_soft: ui.Color
+    pub on_accent: ui.Color
+    pub leaf: ui.Color
+    pub leaf_soft: ui.Color
+    pub crimson: ui.Color
+    pub crimson_soft: ui.Color
+    pub track: ui.Color
+    pub tick_minor: ui.Color
+    pub tick_major: ui.Color
+}
+
+pub fn palette(dark: bool, phase: bloody_butcher.timer.Phase) -> Palette {
+    if dark {
+        dark_palette(phase)
+    } else {
+        light_palette(phase)
+    }
+}
+
+priv fn dark_palette(phase: bloody_butcher.timer.Phase) -> Palette {
+    let crimson = ui.Color.srgb(218u8, 44u8, 56u8, 1.0)
+    let crimson_bright = ui.Color.srgb(245u8, 76u8, 88u8, 1.0)
+    let crimson_deep = ui.Color.srgb(138u8, 20u8, 32u8, 1.0)
+    let crimson_soft = ui.Color.srgb(218u8, 44u8, 56u8, 0.16)
+
+    let leaf = ui.Color.srgb(78u8, 174u8, 110u8, 1.0)
+    let leaf_bright = ui.Color.srgb(112u8, 204u8, 140u8, 1.0)
+    let leaf_deep = ui.Color.srgb(35u8, 92u8, 56u8, 1.0)
+    let leaf_soft = ui.Color.srgb(78u8, 174u8, 110u8, 0.16)
+
+    let amber = ui.Color.srgb(228u8, 162u8, 64u8, 1.0)
+    let amber_bright = ui.Color.srgb(246u8, 194u8, 108u8, 1.0)
+    let amber_deep = ui.Color.srgb(120u8, 78u8, 22u8, 1.0)
+    let amber_soft = ui.Color.srgb(228u8, 162u8, 64u8, 0.16)
+
+    let (accent, accent_bright, accent_deep, accent_soft) = match phase {
+        .Focus => (crimson, crimson_bright, crimson_deep, crimson_soft)
+        .ShortBreak => (leaf, leaf_bright, leaf_deep, leaf_soft)
+        .LongBreak => (amber, amber_bright, amber_deep, amber_soft)
+    }
+
+    Palette {
+        dark: true
+        canvas: ui.Color.srgb(18u8, 13u8, 14u8, 1.0)
+        surface: ui.Color.srgb(29u8, 21u8, 23u8, 1.0)
+        surface_alt: ui.Color.srgb(38u8, 27u8, 30u8, 1.0)
+        surface_hover: ui.Color.srgb(48u8, 35u8, 38u8, 1.0)
+        surface_pressed: ui.Color.srgb(60u8, 43u8, 47u8, 1.0)
+        border: ui.Color.srgb(56u8, 40u8, 44u8, 1.0)
+        border_strong: ui.Color.srgb(84u8, 60u8, 65u8, 1.0)
+        ink: ui.Color.srgb(247u8, 239u8, 234u8, 1.0)
+        ink_muted: ui.Color.srgb(174u8, 154u8, 158u8, 1.0)
+        ink_dim: ui.Color.srgb(118u8, 100u8, 104u8, 1.0)
+        accent: accent
+        accent_bright: accent_bright
+        accent_deep: accent_deep
+        accent_soft: accent_soft
+        on_accent: ui.Color.srgb(255u8, 250u8, 248u8, 1.0)
+        leaf: leaf
+        leaf_soft: leaf_soft
+        crimson: crimson
+        crimson_soft: crimson_soft
+        track: ui.Color.srgb(46u8, 33u8, 36u8, 1.0)
+        tick_minor: ui.Color.srgb(74u8, 54u8, 58u8, 0.7)
+        tick_major: ui.Color.srgb(138u8, 112u8, 116u8, 0.85)
+    }
+}
+
+priv fn light_palette(phase: bloody_butcher.timer.Phase) -> Palette {
+    let crimson = ui.Color.srgb(196u8, 30u8, 46u8, 1.0)
+    let crimson_bright = ui.Color.srgb(222u8, 52u8, 68u8, 1.0)
+    let crimson_deep = ui.Color.srgb(134u8, 18u8, 30u8, 1.0)
+    let crimson_soft = ui.Color.srgb(196u8, 30u8, 46u8, 0.12)
+
+    let leaf = ui.Color.srgb(46u8, 130u8, 76u8, 1.0)
+    let leaf_bright = ui.Color.srgb(66u8, 156u8, 96u8, 1.0)
+    let leaf_deep = ui.Color.srgb(28u8, 86u8, 48u8, 1.0)
+    let leaf_soft = ui.Color.srgb(46u8, 130u8, 76u8, 0.12)
+
+    let amber = ui.Color.srgb(192u8, 122u8, 24u8, 1.0)
+    let amber_bright = ui.Color.srgb(218u8, 146u8, 44u8, 1.0)
+    let amber_deep = ui.Color.srgb(126u8, 76u8, 12u8, 1.0)
+    let amber_soft = ui.Color.srgb(192u8, 122u8, 24u8, 0.14)
+
+    let (accent, accent_bright, accent_deep, accent_soft) = match phase {
+        .Focus => (crimson, crimson_bright, crimson_deep, crimson_soft)
+        .ShortBreak => (leaf, leaf_bright, leaf_deep, leaf_soft)
+        .LongBreak => (amber, amber_bright, amber_deep, amber_soft)
+    }
+
+    Palette {
+        dark: false
+        canvas: ui.Color.srgb(250u8, 244u8, 238u8, 1.0)
+        surface: ui.Color.srgb(255u8, 252u8, 249u8, 1.0)
+        surface_alt: ui.Color.srgb(243u8, 234u8, 226u8, 1.0)
+        surface_hover: ui.Color.srgb(235u8, 224u8, 214u8, 1.0)
+        surface_pressed: ui.Color.srgb(225u8, 212u8, 200u8, 1.0)
+        border: ui.Color.srgb(228u8, 215u8, 205u8, 1.0)
+        border_strong: ui.Color.srgb(198u8, 180u8, 168u8, 1.0)
+        ink: ui.Color.srgb(36u8, 22u8, 24u8, 1.0)
+        ink_muted: ui.Color.srgb(112u8, 92u8, 96u8, 1.0)
+        ink_dim: ui.Color.srgb(156u8, 138u8, 140u8, 1.0)
+        accent: accent
+        accent_bright: accent_bright
+        accent_deep: accent_deep
+        accent_soft: accent_soft
+        on_accent: ui.Color.srgb(255u8, 252u8, 250u8, 1.0)
+        leaf: leaf
+        leaf_soft: leaf_soft
+        crimson: crimson
+        crimson_soft: crimson_soft
+        track: ui.Color.srgb(234u8, 222u8, 214u8, 1.0)
+        tick_minor: ui.Color.srgb(206u8, 190u8, 182u8, 0.8)
+        tick_major: ui.Color.srgb(154u8, 132u8, 128u8, 0.9)
+    }
+}

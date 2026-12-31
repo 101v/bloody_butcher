@@ -1,0 +1,39 @@
+namespace bloody_butcher
+
+fn shell(s: bloody_butcher.view.AppState, mut sh: ui.app.Shell<ui.app.Main, bloody_butcher.view.Msg>) {
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size.new(460.0, 720.0)
+            min: .Some(ui.Size.new(380.0, 580.0))
+        }
+        theme: if s.dark { .Dark } else { .Light }
+        capacity: 512u64
+    }
+    sh.window_with(ui.app.MAIN, s.timer.window_title(), spec)
+    if s.timer.running {
+        sh.every("tick", std.time.millis(100i64), .Tick)
+    }
+}
+
+fn draw_window(
+    _id: ui.app.Main,
+    s: bloody_butcher.view.AppState,
+    mut v: ui.View<bloody_butcher.view.Msg>,
+) {
+    bloody_butcher.view.draw(s, mut v)
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        let r = ui.app.Runner.open<ui.app.Main, bloody_butcher.view.Msg>()
+        defer r.close()
+
+        let state = bloody_butcher.view.AppState.new()
+        while r.next(mut state, shell, draw_window, bloody_butcher.view.update) {
+            bloody_butcher.view.flush_desktop_effects(mut state)
+        }
+        // Clear dock badge cleanly on exit
+        let _ = bloody_butcher.view.clear_dock_badge()
+        if r.open_error_count() > 0u64 { 2u8 } else { 0u8 }
+    }
+}

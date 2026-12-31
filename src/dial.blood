@@ -1,0 +1,240 @@
+namespace bloody_butcher.dial
+
+/// Paints the centerpiece Bloody Butcher heirloom tomato Pomodoro dial.
+/// Uses `ui.canvas.Ctx` GPU strokes & triangles (budget well below 256 strokes / 128 tris).
+pub fn paint_dial(
+    mut c: ui.canvas.Ctx,
+    progress: f32,
+    running: bool,
+    pal: bloody_butcher.theme.Palette,
+) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let cx = w * 0.5
+    let cy = h * 0.52
+    let center = ui.canvas.Pt.new(cx, cy)
+
+    let min_dim = if w < h { w } else { h }
+    let outer_r = min_dim * 0.44
+    let ring_r = min_dim * 0.375
+    let inner_r = min_dim * 0.315
+
+    let start_rad = -std.f32.HALF_PI
+    let full_end = start_rad + std.f32.TAU
+
+    // Subtle recessed inner medallion ring
+    let inner_stroke = ui.canvas.StrokeStyle {
+        width: 1.5
+        ink: pal.border.with_alpha(0.55)
+    }
+    c.arc(center, inner_r, 0.0, std.f32.TAU, inner_stroke)
+
+    // 60 radial minute/second ticks around the outer perimeter
+    for i in 0u64..60u64 {
+        let frac = i.to_f32() / 60.0
+        let angle = start_rad + frac * std.f32.TAU
+        let (sa, ca) = std.f32.sin_cos(angle)
+        let is_major = (i % 5u64) == 0u64
+        let passed = frac <= progress && progress > 0.001
+
+        let tick_inner = if is_major { outer_r - 9.0 } else { outer_r - 5.0 }
+        let tick_outer = outer_r
+        let p0 = ui.canvas.Pt.new(cx + ca * tick_inner, cy + sa * tick_inner)
+        let p1 = ui.canvas.Pt.new(cx + ca * tick_outer, cy + sa * tick_outer)
+
+        let ink = if passed {
+            if is_major { pal.accent_bright } else { pal.accent.with_alpha(0.75) }
+        } else if is_major {
+            pal.tick_major
+        } else {
+            pal.tick_minor
+        }
+
+        let st = ui.canvas.StrokeStyle {
+            width: if is_major { 2.0 } else { 1.1 }
+            ink: ink
+            caps: ui.CAP_ROUND
+        }
+        c.line(p0, p1, st)
+    }
+
+    // Background groove track for the main ring
+    let track_st = ui.canvas.StrokeStyle {
+        width: 11.0
+        ink: pal.track
+    }
+    c.arc(center, ring_r, start_rad, full_end, track_st)
+
+    // Deep halo glow beneath the progress arc
+    let clamped = std.f32.clamp(progress, 0.0, 1.0)
+    if clamped > 0.002 {
+        let sweep_end = start_rad + clamped * std.f32.TAU
+        let halo_drift = if running {
+            ui.canvas.Drift.Breathe { period_ns: 2_600_000_000u64, low: 0.45 }
+        } else {
+            ui.canvas.Drift.Still
+        }
+        let halo_st = ui.canvas.StrokeStyle {
+            width: 18.0
+            ink: pal.accent.with_alpha(0.22)
+            caps: ui.CAP_ROUND
+            drift: halo_drift
+        }
+        c.arc(center, ring_r, start_rad, sweep_end, halo_st)
+
+        // Primary heirloom blood-red (or sage/amber) progress sweep
+        let prog_st = ui.canvas.StrokeStyle {
+            width: 10.5
+            ink: pal.accent
+            caps: ui.CAP_ROUND
+        }
+        c.arc(center, ring_r, start_rad, sweep_end, prog_st)
+
+        // Crisp bright inner sheen on the leading half of the arc
+        let sheen_st = ui.canvas.StrokeStyle {
+            width: 3.5
+            ink: pal.accent_bright.with_alpha(0.65)
+            caps: ui.CAP_ROUND
+        }
+        c.arc(center, ring_r - 2.0, start_rad, sweep_end, sheen_st)
+
+        // Leading indicator bead at the tip of the sweep
+        let (st_sin, st_cos) = std.f32.sin_cos(sweep_end)
+        let tip = ui.canvas.Pt.new(cx + st_cos * ring_r, cy + st_sin * ring_r)
+        let bead_outer = ui.canvas.StrokeStyle {
+            width: 6.5
+            ink: pal.accent_bright
+            caps: ui.CAP_ROUND
+        }
+        c.arc(tip, 3.0, 0.0, std.f32.TAU, bead_outer)
+        let bead_core = ui.canvas.StrokeStyle {
+            width: 3.0
+            ink: pal.on_accent
+            caps: ui.CAP_ROUND
+        }
+        c.arc(tip, 1.2, 0.0, std.f32.TAU, bead_core)
+    } else {
+        // Ready-state subtle pulse ring around the 12 o'clock seed dot
+        let top = ui.canvas.Pt.new(cx, cy - ring_r)
+        let dot_st = ui.canvas.StrokeStyle {
+            width: 5.5
+            ink: pal.accent
+            caps: ui.CAP_ROUND
+        }
+        c.arc(top, 2.5, 0.0, std.f32.TAU, dot_st)
+    }
+
+    // Heirloom tomato vine calyx crown seated right above the dial's 12 o'clock rim
+    paint_calyx_emblem(mut c, cx, cy - outer_r - 4.0, pal)
+}
+
+/// Draws a minimalist botanical tomato calyx & stem crown above the dial.
+priv fn paint_calyx_emblem(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    pal: bloody_butcher.theme.Palette,
+) {
+    let stem_ink = pal.leaf
+    let stem_dark = ui.Color.mix_srgb(pal.leaf, pal.canvas, 0.35)
+
+    // Five botanical sepal leaves fanning out from the crown center
+    let crown = ui.canvas.Pt.new(cx, cy)
+
+    // Center-left sepal
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx - 14.0, cy + 2.0),
+        ui.canvas.Pt.new(cx - 6.0, cy - 5.0),
+        stem_ink,
+        0u32,
+    )
+    // Center-right sepal
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx + 14.0, cy + 2.0),
+        ui.canvas.Pt.new(cx + 6.0, cy - 5.0),
+        stem_ink,
+        0u32,
+    )
+    // Outer-left lower sepal
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx - 10.0, cy + 7.0),
+        ui.canvas.Pt.new(cx - 3.0, cy + 1.0),
+        stem_dark,
+        0u32,
+    )
+    // Outer-right lower sepal
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx + 10.0, cy + 7.0),
+        ui.canvas.Pt.new(cx + 3.0, cy + 1.0),
+        stem_dark,
+        0u32,
+    )
+
+    // Gently curved heirloom vine stem rising upward
+    let stem_st = ui.canvas.StrokeStyle {
+        width: 2.4
+        ink: stem_ink
+        caps: ui.CAP_ROUND
+    }
+    c.quad_bezier(
+        ui.canvas.Pt.new(cx, cy + 1.0),
+        ui.canvas.Pt.new(cx - 1.5, cy - 7.5),
+        ui.canvas.Pt.new(cx + 3.5, cy - 12.5),
+        stem_st,
+    )
+}
+
+/// Paints a small stylized heirloom tomato emblem for the app header.
+pub fn paint_brand_tomato(mut c: ui.canvas.Ctx, pal: bloody_butcher.theme.Palette) {
+    let cx = c.bounds.w * 0.5
+    let cy = c.bounds.h * 0.56
+    let r = 9.0
+
+    // Plump deep blood-red body (filled via wide concentric arc)
+    let body_fill = ui.canvas.StrokeStyle {
+        width: 11.0
+        ink: pal.crimson
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), r * 0.45, 0.0, std.f32.TAU, body_fill)
+
+    let body_rim = ui.canvas.StrokeStyle {
+        width: 2.0
+        ink: pal.accent_bright.with_alpha(0.6)
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, std.f32.TAU, body_rim)
+
+    // Gloss highlight
+    let gloss = ui.canvas.StrokeStyle {
+        width: 2.0
+        ink: pal.on_accent.with_alpha(0.55)
+        caps: ui.CAP_ROUND
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), r * 0.62, -2.5, -1.75, gloss)
+
+    // Tiny green calyx star on top
+    let crown = ui.canvas.Pt.new(cx, cy - r + 1.5)
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx - 6.0, cy - r + 3.0),
+        ui.canvas.Pt.new(cx - 2.0, cy - r - 1.5),
+        pal.leaf,
+        0u32,
+    )
+    c.tri_solid(
+        crown,
+        ui.canvas.Pt.new(cx + 6.0, cy - r + 3.0),
+        ui.canvas.Pt.new(cx + 2.0, cy - r - 1.5),
+        pal.leaf,
+        0u32,
+    )
+    let stem = ui.canvas.StrokeStyle {
+        width: 1.8
+        ink: pal.leaf
+        caps: ui.CAP_ROUND
+    }
+    c.line(crown, ui.canvas.Pt.new(cx + 1.5, cy - r - 4.0), stem)
+}
